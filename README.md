@@ -27,14 +27,18 @@ SCM ──只管──▶ Launcher.exe（固定路徑，幾乎永不更新）
 ## 2. 安裝佈局（磁碟視圖）
 
 ```
-C:\MySvc\
+C:\MySvc\                         ← 根目錄＝機器狀態（跨版本存活，更新永不碰）
 ├── Launcher.exe                  ← SCM 註冊對象；之後所有更新都不用再碰 SCM
 ├── current.json                  ← 版本指標（唯一事實來源，原子翻轉）
+├── appsettings.json              ← ★ 機器配置（載入順序在後，覆蓋版本內建預設）
+├── logs\                         ← 日誌（NLog/Serilog target 指這裡，見 §2.1）
+├── data\                         ← SQLite/佇列檔/快取等運行資料
 ├── Updater\
 │   └── Updater.exe               ← 更新器；放在 versions 外面，本身不隨版更新
-└── versions\
+└── versions\                     ← 版本內容＝唯讀出廠區（可整批刪除、可回滾）
     ├── 1.0.0\
     │   ├── MyService.exe         ← 業務主程式（entry 由 package.json 指定）
+    │   ├── appsettings.json      ← （選填）出廠預設，更新時隨套件被覆蓋
     │   ├── package.json          ← 套件清單 {"version":"1.0.0","entry":"MyService.exe"}
     │   └── ...
     ├── 1.0.1\ ...                ← 新版本放進來，不覆蓋任何舊檔
@@ -52,6 +56,41 @@ C:\MySvc\
 ```
 
 `previousVersion` 是自動回滾的依據，由翻指標的當下自動記錄。
+
+### 2.1 主體／配置／資料的放置規則
+
+一句話：**版本目錄＝出廠唯讀區；機器狀態一律放安裝根目錄。**
+
+| 東西 | 放哪 | 更新時會怎樣 |
+|---|---|---|
+| 主體程式（exe/dll/相依） | `versions\<ver>\`（每版各一份完整副本） | 新版＝新目錄整份落位，永不原地覆蓋 |
+| `appsettings.json`（機器配置） | 安裝根目錄 | 完全不動 |
+| `appsettings.json`（出廠預設） | `versions\<ver>\`（選填） | 隨新版套件被替換 |
+| 日誌（NLog/Serilog 等） | 根目錄 `logs\` | 不動；**放版本目錄會被 Prune 掃除** |
+| 運行資料（DB/佇列/快取） | 根目錄 `data\` 或 `ProgramData` | 不動 |
+| 祕密（連線字串/金鑰） | 根目錄 `appsettings.Production.json`（NTFS ACL 鎖服務帳戶）或 Windows 憑證/DPAPI | 絕不進套件 |
+
+子程序從環境變數拿到根目錄（Launcher 注入）：
+
+| 環境變數 | 內容 |
+|---|---|
+| `DEMOSVC_ROOT` | 安裝根目錄（配置/日誌/資料的錨點） |
+| `DEMOSVC_VERSION` | 目前執行的版本目錄名 |
+| `DEMOSVC_PIPE` | 控制管道名 |
+
+配置兩層式的載入（`src/MyService/Program.cs` 已實作）：`CreateApplicationBuilder`
+預設讀「版本目錄」的 `appsettings.json`（＝出廠預設），再補一層「根目錄」的
+`appsettings.json` 覆蓋之——後加的 configuration provider 勝出：
+
+```csharp
+var svcRoot = Environment.GetEnvironmentVariable("DEMOSVC_ROOT") ?? AppContext.BaseDirectory;
+var builder = Host.CreateApplicationBuilder(args);
+builder.Configuration
+    .AddJsonFile(Path.Combine(svcRoot, "appsettings.json"), optional: true, reloadOnChange: true);
+```
+
+這樣升級後你的機器配置還在、新版新增的設定鍵也有出廠預設值可用；
+`reloadOnChange: true` 讓改根目錄配置即時生效，不用重啟服務。
 
 ## 3. 元件職責
 
@@ -145,12 +184,15 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 配套檢查清單：
 
 1. `Program.cs` 加上述管道監聽（或等價實作，如監聽 `SIGTERM`/事件）。
-2. 所有 `BackgroundService` 務必響應 `CancellationToken`，把「停止接新工作」與
+2. 配置與路徑全部錨定根目錄：用環境變數 `DEMOSVC_ROOT`（Launcher 注入）組裝
+   配置載入（§2.1 程式碼）與日誌/資料路徑；NLog/Serilog 的 `target` 改指
+   `<安裝根目錄>\logs`——放進版本目錄的日誌會隨舊版被掃除。
+3. 所有 `BackgroundService` 務必響應 `CancellationToken`，把「停止接新工作」與
    「drain 在途工作」分開處理（見 `Worker.cs` 註解）。
-3. 加 `--selfcheck` 指令：只驗證起得來（組態/相依可初始化），**不要綁正式端口**。
-4. 每次發版走 `make-package.ps1` 出 zip（內含 `package.json`），交更新來源託管。
-5. 一次性安裝 `install-service.ps1`；**之後 SCM 永遠不用再動**。
-6. 若你的服務目前用 `Hosting.WindowsServices` 直接註冊自己：改由 Launcher 註冊，
+4. 加 `--selfcheck` 指令：只驗證起得來（組態/相依可初始化），**不要綁正式端口**。
+5. 每次發版走 `make-package.ps1` 出 zip（內含 `package.json`），交更新來源託管。
+6. 一次性安裝 `install-service.ps1`；**之後 SCM 永遠不用再動**。
+7. 若你的服務目前用 `Hosting.WindowsServices` 直接註冊自己：改由 Launcher 註冊，
    原服務降為子程序（拿掉 `AddWindowsService`）。
 
 ## 8. 安全模型

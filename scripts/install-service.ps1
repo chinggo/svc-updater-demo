@@ -9,10 +9,16 @@ $ErrorActionPreference = "Stop"
 # 安裝前請先把佈局放到 $InstallDir：
 #   $InstallDir\Launcher.exe            （SCM 註冊對象，之後換版不用再動它）
 #   $InstallDir\Updater\Updater.exe     （更新器，放 versions 外面）
+#   $InstallDir\appsettings.json        （機器配置，跨版本存活；版本目錄裡那份只是出廠預設）
 #   $InstallDir\versions\<初號版>\MyService.exe + package.json
 #   $InstallDir\current.json            （{"version":"...","previousVersion":null,...}）
 if (-not (Test-Path "$InstallDir\current.json")) {
     throw "缺少 $InstallDir\current.json，請先完成安裝佈局（見 README.md）。"
+}
+
+# 機器狀態目錄（日誌/資料絕不能放進版本目錄——舊版會被 Prune 掃除）
+foreach ($d in "versions", "logs", "data") {
+    New-Item -ItemType Directory -Force (Join-Path $InstallDir $d) | Out-Null
 }
 
 # 1) 註冊服務：binPath 永遠是 Launcher.exe —— 之後所有更新都不需要再碰 SCM

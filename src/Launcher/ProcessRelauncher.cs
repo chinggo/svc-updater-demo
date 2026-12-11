@@ -125,6 +125,7 @@ public sealed class ProcessRelauncher : BackgroundService
         };
         psi.Environment["DEMOSVC_PIPE"] = ChildControlPipe.PipeName;
         psi.Environment["DEMOSVC_VERSION"] = version;
+        psi.Environment["DEMOSVC_ROOT"] = _store.Root; // 安裝根目錄：配置/日誌/資料都該錨定這裡
 
         using var p = Process.Start(psi)!;
         _log.LogInformation("子程序啟動：v{V} pid={Pid}", version, p.Id);

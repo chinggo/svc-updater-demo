@@ -1,10 +1,21 @@
 using System.IO;
 using System.IO.Pipes;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using ServiceUpdateDemo.MyService;
 
+// 安裝根目錄由 Launcher 注入；自己開著除錯時退回 exe 目錄（等於沒有第二層）
+var svcRoot = Environment.GetEnvironmentVariable("DEMOSVC_ROOT") ?? AppContext.BaseDirectory;
+
 var builder = Host.CreateApplicationBuilder(args);
+
+// 兩層配置（後加者勝出）：
+//   1) 版本目錄的 appsettings.json —— 出廠預設，隨套件更新被覆蓋（CreateApplicationBuilder 預設已含）
+//   2) 安裝根目錄的 appsettings.json —— 機器配置，跨版本存活，升級不動它
+builder.Configuration
+    .AddJsonFile(Path.Combine(svcRoot, "appsettings.json"), optional: true, reloadOnChange: true);
+
 builder.Services.AddHostedService<Worker>();
 using var host = builder.Build();
 var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
