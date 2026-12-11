@@ -22,6 +22,7 @@ public sealed class ProcessRelauncher : BackgroundService
     private readonly ILogger<ProcessRelauncher> _log;
 
     private readonly ConcurrentDictionary<string, int> _rapidCrashes = new();
+    private readonly TaskCompletionSource _stopSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _stopping;
     private volatile string? _restartTarget;
 
@@ -40,6 +41,7 @@ public sealed class ProcessRelauncher : BackgroundService
         ct.Register(() =>
         {
             _stopping = true;
+            _stopSignal.TrySetResult();
             _childPipe.Send("STOP");
         });
 
@@ -132,16 +134,17 @@ public sealed class ProcessRelauncher : BackgroundService
         using var p = Process.Start(psi)!;
         _log.LogInformation("子程序啟動：v{V} pid={Pid}", version, p.Id);
 
-        // 優雅等待＋硬殺兜底（正常路徑：子程序收到 STOP 自行退出）
-        using var waitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        try
+        // 正常情況無限等待（長駐服務可能跑幾個月才停）；
+        // 只有收到「服務停止」請求後，才開始算 45 秒 drain 期限，逾時硬殺兜底。
+        var exited = p.WaitForExitAsync();
+        if (await Task.WhenAny(exited, _stopSignal.Task) == _stopSignal.Task)
         {
-            await p.WaitForExitAsync(waitTimeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            _log.LogWarning("子程序 45 秒未退出，強制終止");
-            try { p.Kill(entireProcessTree: true); await p.WaitForExitAsync(); } catch { /* ignore */ }
+            var drain = Task.Delay(TimeSpan.FromSeconds(45));
+            if (await Task.WhenAny(exited, drain) == drain)
+            {
+                _log.LogWarning("子程序 45 秒未退出，強制終止");
+                try { p.Kill(entireProcessTree: true); await p.WaitForExitAsync(); } catch { /* ignore */ }
+            }
         }
 
         var code = 0;

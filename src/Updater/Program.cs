@@ -12,8 +12,8 @@ var versionsDir = Path.Combine(root, "versions");
 Directory.CreateDirectory(versionsDir);
 var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-// 1) 取得套件（本機路徑或下載）
-var zip = opt.Url is not null ? await DownloadAsync(opt.Url!) : opt.Zip!;
+// 1) 取得套件（本機路徑或下載；ParseArgs 以空字串表「未提供」）
+var zip = string.IsNullOrEmpty(opt.Url) ? opt.Zip : await DownloadAsync(opt.Url);
 Console.WriteLine($"套件：{zip}");
 
 // 2) 驗證來源雜湊（若有提供）—— 解壓前做，避免處理髒檔
@@ -50,6 +50,7 @@ using (var archive = ZipFile.OpenRead(zip))
 }
 
 // 4) 讀套件清單
+var currentFile = Path.Combine(root, "current.json");
 var manifestPath = Path.Combine(staging, "package.json");
 if (!File.Exists(manifestPath))
 {
@@ -71,9 +72,17 @@ if (!File.Exists(Path.Combine(staging, entryExe)))
     return 1;
 }
 
+// 4.5) 冪等護欄：目標＝正運行的版本 → 直接略過（避免刪除在跑的版本目錄、避免無謂重生）
+var running = ReadState(currentFile)?.Version;
+if (string.Equals(running, version, StringComparison.OrdinalIgnoreCase))
+{
+    Console.WriteLine($"目標 v{version} 即目前運行版本 → 略過更新（冪等重跑安全）");
+    return 0;
+}
+
 // 5) 更名就位：同磁碟 Directory.Move 就是原子 rename
 var target = Path.Combine(versionsDir, version);
-if (Directory.Exists(target)) Directory.Delete(target, true); // 重複推同一版時覆蓋
+if (Directory.Exists(target)) Directory.Delete(target, true); // 重複推同一版時覆蓋（此時必非運行版，步驟 4.5 已擋）
 Directory.Move(staging, target);
 Console.WriteLine($"已就定位：versions\\{version}");
 
@@ -86,7 +95,6 @@ if (!await SelfCheckAsync(target, entryExe, version))
 Console.WriteLine("新版本自我檢查通過");
 
 // 7) 原子翻轉 current.json（記錄 previousVersion 供回滾）
-var currentFile = Path.Combine(root, "current.json");
 var state = ReadState(currentFile);
 var newState = new VersionState(version, state?.Version, DateTimeOffset.Now);
 var tmp = currentFile + ".tmp";
