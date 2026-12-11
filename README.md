@@ -1,0 +1,220 @@
+# svc-updater-demo — Chrome 式自更新 Windows 服務範例（.NET）
+
+> 目標：**更新過程不需要先停服務**。下載、驗證、落盤全部在背景完成，
+> 生效只剩「子程序重生的毫秒級空檔」，且隨時可一鍵回滾。
+> 本機尚未跑過端到端驗證（見「已知問題」），程式碼與腳本以文件為準。
+
+---
+
+## 1. 設計哲學：為什麼這樣設計
+
+Windows 的兩條硬規則決定了一切：
+
+1. **執行中的 exe 不能原地覆蓋或刪除**（image section 鎖定）——所以「換檔」與「換程序」不可能在同一瞬間於原地完成。
+2. **但執行中的 exe 可以改名**（同磁碟 rename 允許）——所以「把舊版挪開、新版就位」可行，只是「正在跑的記憶體」仍是舊碼。
+
+Chrome 的答案是把**更新（update）與生效（activation）在時間上分離**：
+背景把新版寫進一個「並存版本目錄」、翻轉指標；下次啟動瞬間讀指標即用新版。
+本專案把同一招套到 Windows 服務上，差別只在於：服務的啟動者是 SCM（服務控制管理員），
+它認死註冊路徑、不認指標。所以需要一個**身份不變的中間人（Launcher）**替 SCM 站崗。
+
+```
+SCM ──只管──▶ Launcher.exe（固定路徑，幾乎永不更新）
+                 │ 讀 current.json 指標
+                 └──拉起──▶ versions\<版本>\MyService.exe（真正的業務，常更新）
+```
+
+## 2. 安裝佈局（磁碟視圖）
+
+```
+C:\MySvc\
+├── Launcher.exe                  ← SCM 註冊對象；之後所有更新都不用再碰 SCM
+├── current.json                  ← 版本指標（唯一事實來源，原子翻轉）
+├── Updater\
+│   └── Updater.exe               ← 更新器；放在 versions 外面，本身不隨版更新
+└── versions\
+    ├── 1.0.0\
+    │   ├── MyService.exe         ← 業務主程式（entry 由 package.json 指定）
+    │   ├── package.json          ← 套件清單 {"version":"1.0.0","entry":"MyService.exe"}
+    │   └── ...
+    ├── 1.0.1\ ...                ← 新版本放進來，不覆蓋任何舊檔
+    └── staging\                  ← 更新中的暫存區（永不直接寫正式目錄）
+```
+
+`current.json` 內容（`VersionStore.VersionState`）：
+
+```json
+{
+  "version": "1.0.1",
+  "previousVersion": "1.0.0",
+  "updatedAt": "2026-12-12T15:30:00+08:00"
+}
+```
+
+`previousVersion` 是自動回滾的依據，由翻指標的當下自動記錄。
+
+## 3. 元件職責
+
+| 元件 | 專案 | 職責 | 更新頻率 |
+|---|---|---|---|
+| **Launcher** | `src/Launcher` | 對 SCM 註冊並站崗；讀指標拉起子程序；轉發控制指令；崩潰退避重試；連錯自動回滾 | 幾乎永不（見 §9） |
+| **MyService** | `src/MyService` | 真正業務（範例為心跳 worker）；收 STOP 管道優雅退出；支援 `--selfcheck` | 每次發版 |
+| **Updater** | `src/Updater` | 下載→驗證→staging→更名就位→selfcheck→翻指標→通知重生→掃除舊版 | 偶尔（自包含，獨立於版本） |
+
+### Launcher 內 three 個關鍵類別
+
+- `VersionStore`：`current.json` 的讀取與**原子翻轉**（見 §5）。
+- `ControlPipes`：兩條具名管道——
+  - `DemoSvc.child`（Launcher→子程序，Out）：只有 `STOP` 一詞。斷線自動重建 server。
+  - `DemoSvc.ctl`（Updater→Launcher，In）：行協定 `RESTART <version>`。
+- `ProcessRelauncher`：主迴圈。重生策略、回滾策略、優雅停止全在這裡（見 §6）。
+
+## 4. 一次更新的完整時間軸
+
+```
+[排程任務/SYSTEM] Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
+  1. 取得套件（--url 下載或本機路徑）
+  2. SHA256 驗證（解壓前做，髒檔不進 staging）
+  3. 解壓到 versions\staging（含 zip-slip 路徑守衛）
+  4. 讀 staging\package.json → 版本號與主程式名
+  5. Directory.Move(staging → versions\1.0.1)     ← 同磁碟 rename，原子
+  6. 起 versions\1.0.1\MyService.exe --selfcheck  ← 30 秒內 exit 0 才算過
+  7. 翻指標：先寫 current.json.tmp，File.Replace   ← 原子；此刻舊版仍在跑
+  8. 連 DemoSvc.ctl 管道發 "RESTART 1.0.1"
+  9. 掃除 versions\ 舊目錄（保留最近 3 套）
+
+[ Launcher 收到 RESTART ]
+ 10. 記下目標版本 → 對子程序發 STOP
+[ 舊子程序 ]
+ 11. 收 STOP → IHostApplicationLifetime.StopApplication → Worker drain → exit 0
+[ Launcher ]
+ 12. 主迴圈偵測 exit 0 且非停止 → 依 RESTART 目標 spawn versions\1.0.1\ → 新版在跑
+```
+
+任何一步失敗，**指標都還指向舊版**（步驟 7 之前失敗＝完全無感；步驟 8 之後失敗＝
+Launcher 的重生/回滾兜底接手）。整個空檔只有 11→12（通常數百毫秒）。
+
+## 5. 一致性設計（為什麼每一步是原子的）
+
+| 動作 | 原子性手段 | 崩潰在中間的後果 |
+|---|---|---|
+| 解壓新版 | 全部先進 `staging\`，完成後才 `Directory.Move` | 半途崩潰＝staging 殘骸，下次 Updater 開場先刪掉重解 |
+| 目錄就位 | 同磁碟 `Directory.Move`＝kernel rename | 不存在「半個版本目錄」 |
+| 翻指標 | 寫 `current.json.tmp` → `File.Replace` | 任何讀者讀到的都是完整舊值或完整新值 |
+| 重生子程序 | exit 0 → 主迴圈依（指標或 RESTART 目標）重 spawn | Launcher 自己崩潰也有 `sc failure` 自動重啟兜底 |
+
+**冪等性**：同一 zip 重跑 Updater＝覆蓋 staging 與目標目錄再翻一次指標，終端狀態相同；
+RESTART 重複送也只是多重生一次。
+
+## 6. 重生與回滾策略（ProcessRelauncher）
+
+- 子程序 exit 0（正常）→ 隔 1 秒依 current.json 重生（防快速跳動的最小間隔）。
+- 子程序 exit 42（保留碼 `ExitSelfRestart`）→ 視為自我重啟請求，不計崩潰。
+- 子程序非零且「同一版本 60 秒內連錯 3 次」→ `_store.SwitchTo(previousVersion)` **自動回滾**，並重設計數。
+- 其餘非零退出 → 指數退避（2^n 秒，上限 30 秒）。
+- SCM 停止（`sc stop`）→ 控制管道轉發 `STOP` → 等子程序優雅退出（45 秒兜底硬殺）→ Launcher 才結束。
+- 三層逾時由內到外，**外層必須大於內層**：
+  子程序 drain（業務自己控制）< Launcher `ShutdownTimeout` 50s < SCM `sc timeout servicespipe` 60s。
+
+## 7. 既有服務怎麼接進來（最重要的一節）
+
+你的服務**不需要重寫**，只加這段（`src/MyService/Program.cs` 中的 ★ 標記）：
+
+```csharp
+// 收 Launcher 的 STOP → 優雅退出
+static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
+{
+    var pipeName = Environment.GetEnvironmentVariable("DEMOSVC_PIPE") ?? "DemoSvc.child";
+    while (!lifetime.ApplicationStopping.IsCancellationRequested)
+    {
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.In);
+            await pipe.ConnectAsync(lifetime.ApplicationStopping);
+            using var reader = new StreamReader(pipe);
+            while (await reader.ReadLineAsync(lifetime.ApplicationStopping) is { } line)
+                if (line.Trim().Equals("STOP", StringComparison.OrdinalIgnoreCase))
+                { lifetime.StopApplication(); return; }
+        }
+        catch (OperationCanceledException) { break; }
+        catch { await Task.Delay(500); }   // Launcher 還沒起來：重試
+    }
+}
+```
+
+配套檢查清單：
+
+1. `Program.cs` 加上述管道監聽（或等價實作，如監聽 `SIGTERM`/事件）。
+2. 所有 `BackgroundService` 務必響應 `CancellationToken`，把「停止接新工作」與
+   「drain 在途工作」分開處理（見 `Worker.cs` 註解）。
+3. 加 `--selfcheck` 指令：只驗證起得來（組態/相依可初始化），**不要綁正式端口**。
+4. 每次發版走 `make-package.ps1` 出 zip（內含 `package.json`），交更新來源託管。
+5. 一次性安裝 `install-service.ps1`；**之後 SCM 永遠不用再動**。
+6. 若你的服務目前用 `Hosting.WindowsServices` 直接註冊自己：改由 Launcher 註冊，
+   原服務降為子程序（拿掉 `AddWindowsService`）。
+
+## 8. 安全模型
+
+| 威脅 | 現況防護 | 生產建議補強 |
+|---|---|---|
+| 套件被替換 | SHA256 校驗（`--sha256`） | 改驗 Authenticode 簽名（發版憑證釘死），SHA256 只做完整性 |
+| zip 路徑穿越 | Updater 內 zip-slip 守衛（解壓目標必須在 staging 下） | 已有，足夠 |
+| 任意程式發 RESTART | 具名管道預設同機同權限群組可存取 | 給 `.ctl` 管道指定 PipeSecurity，只允許服務 SID 與 SYSTEM |
+| 安裝目錄遭灌檔 | 服務目錄 ACL：`install-service.ps1` 只授 `NT SERVICE\<服務名>` 對 `versions\`、`current.json` 寫入 | 不要把 Launcher.exe 所在資料夾給一般用戶可寫 |
+| 更新來源被劫持 | HTTPS 下載 | 來源端加發佈簽名清單（版本+雜湊簽章），updater 只信清單 |
+
+權限分工建議：**Launcher/服務跑一般服務帳戶**（只有 §上表的寫入範圍），
+**Updater 由 SYSTEM 排程任務執行**（需要安裝層級寫入時）。兩邊靠 `current.json` 協作，
+不必讓業務程序拿到系統級權限。
+
+## 9. 未實作／已知問題（誠實記帳）
+
+1. **端到端尚未驗證**：本機只有 .NET 10 *preview* runtime，`net10.0` framework-dependent
+   執行檔起不來（缺 10.0 正式版共用 runtime）。解法擇一：
+   - 各 csproj 加 `<RollForward>LatestMajor</RollForward>`（跑 SDK 11 附的 runtime）；或
+   - 發佈加 `--self-contained -r win-x64`。
+   收斂後補跑：Launcher(console 模式) + Updater 換版 smoke test。
+2. **Launcher 本身如何更新**：Launcher 設計成幾乎不變。真要改它時用
+   「把執行中的 `Launcher.exe` 改名為 `.old` → 放入新檔 → SCM 重啟」；
+   rename 進行中 SCM 仍管舊 image，重啟後即新碼。改動要保守、少動。
+3. **無測試專案**：尚未依 ub-mode 紀律補 TDD/CRAP/突變門檻（使用者暫緩）。
+   可直測的純邏輯已在結構上預留：`VersionStore`（temp dir 可測）、
+   Updater 的 manifest/args 剖析、zip-slip 守衛、`RESTART <v>` 行協定。
+4. `ExitSelfRestart(42)` 在子程序端尚無觸發範例（機制在 Launcher 端已實裝）。
+5. 監聽型服務想要**零空檔**（非毫秒級）要另走 HttpSys 共用埠或本機反代藍綠，
+   不在本範例範圍。
+
+## 10. 快速命令
+
+```powershell
+# 建置
+dotnet build svc-updater-demo.slnx -c Release
+
+# 一次性安裝（系統管理員 PowerShell）
+.\scripts\install-service.ps1 -InstallDir C:\MySvc -ServiceName DemoSvc
+
+# 發版打包（開發機）
+.\scripts\make-package.ps1 -Version 1.0.1
+
+# 手動更新一台機器
+C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
+
+# 只看效果不重啟：--no-restart（指標先翻，下次服務啟動生效）
+# 卸載
+.\scripts\uninstall-service.ps1 -ServiceName DemoSvc
+```
+
+除錯視角：
+- 誰在跑？`type C:\MySvc\current.json` ＋ `tasklist | findstr MyService`
+- 為什麼一直重啟？看 Launcher 的 Windows 事件記錄（來源為服務名）：
+  異常退出會記「連錯第 N 次」，第 3 次自動回滾並記帳。
+- 更新沒生效？多半是 Updater 連線不到 `DemoSvc.ctl`（服務沒跑）→ 指標已翻，重啟服務即生效。
+
+## 11. 與 Chrome 機制的對照
+
+| Chrome | 本範例 |
+|---|---|
+| `Application\<版本>\` 並存目錄 | `versions\<版本>\` |
+| Google Update（獨立程序，Omaha） | `Updater.exe`（SYSTEM 排程） |
+| 下次啟動生效（無感） | RESTART 指令即時生效（毫秒級空檔） |
+| 復原：指標檔 `chrome_settings` | `current.json` + previousVersion 自動回滾 |
