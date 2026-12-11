@@ -26,7 +26,7 @@ sc.exe timeout $ServiceName servicespipe= 60000
 # 2) 授權服務寫 versions\ 與 current.json（自更新需要；服務以本機服務 SID 執行）
 icacls $InstallDir /grant "NT SERVICE\$ServiceName":(OI)(CI)M /T
 
-# 3) 更新器排程：每 15 分鐘由 SYSTEM 執行（換成你們的更新源 URL；
+# 3) 更新器排程：每 15 分鐘由 SYSTEM 執行（換成你們的更新來源 URL；
 #    若更新器由 Launcher 內建背景執行緒跑，這步可省略）
 schtasks /create /f /tn "$ServiceName.Updater" `
     /tr "`"$InstallDir\Updater\Updater.exe`" --url https://update.example.com/MyService-latest.zip --root $InstallDir" `
