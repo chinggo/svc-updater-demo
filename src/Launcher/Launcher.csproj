@@ -8,4 +8,9 @@
     <RootNamespace>ServiceUpdateDemo.Launcher</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Windows 服務宿主擴充；本機若無 .NET 10 正式版 runtime 見 README「已知問題」的 RollForward 方案 -->
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.*" />
+  </ItemGroup>
+
 </Project>
