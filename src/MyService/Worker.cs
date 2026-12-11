@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
 namespace ServiceUpdateDemo.MyService;
 
 /// <summary>業務 worker 佔位：換成你們真正的業務（監聽/輪詢/消費佇列）。</summary>

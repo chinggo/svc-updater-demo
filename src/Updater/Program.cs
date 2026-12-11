@@ -123,8 +123,8 @@ static async Task<string> DownloadAsync(string url)
 {
     var tmp = Path.Combine(Path.GetTempPath(), $"svc-update-{Guid.NewGuid():N}.zip");
     using var http = new HttpClient();
-    await using (var fs = File.Create(tmp))
-        await http.GetStreamAsync(url).CopyToAsync(fs);
+    using var fs = File.Create(tmp);
+    await (await http.GetStreamAsync(url)).CopyToAsync(fs);
     return tmp;
 }
 
@@ -140,9 +140,14 @@ static async Task<bool> SelfCheckAsync(string targetDir, string entryExe, string
     psi.Environment["DEMOSVC_VERSION"] = version;
     using var p = System.Diagnostics.Process.Start(psi);
     if (p is null) return false;
-    if (!await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)))
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    try
     {
-        try { p.Kill(entireProcessTree: true); } catch { /* ignore */ }
+        await p.WaitForExitAsync(timeout.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        try { p.Kill(entireProcessTree: true); await p.WaitForExitAsync(); } catch { /* ignore */ }
         return false;
     }
     if (p.ExitCode != 0)

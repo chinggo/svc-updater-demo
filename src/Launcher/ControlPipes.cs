@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using Microsoft.Extensions.Logging;
 
 namespace ServiceUpdateDemo.Launcher;
 

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace ServiceUpdateDemo.Launcher;
 
@@ -131,7 +133,12 @@ public sealed class ProcessRelauncher : BackgroundService
         _log.LogInformation("子程序啟動：v{V} pid={Pid}", version, p.Id);
 
         // 優雅等待＋硬殺兜底（正常路徑：子程序收到 STOP 自行退出）
-        if (!await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45)))
+        using var waitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        try
+        {
+            await p.WaitForExitAsync(waitTimeout.Token);
+        }
+        catch (OperationCanceledException)
         {
             _log.LogWarning("子程序 45 秒未退出，強制終止");
             try { p.Kill(entireProcessTree: true); await p.WaitForExitAsync(); } catch { /* ignore */ }
