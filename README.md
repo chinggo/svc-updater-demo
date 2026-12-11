@@ -211,11 +211,12 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 
 ## 9. 未實作／已知問題（誠實記帳）
 
-1. **端到端尚未驗證**：本機只有 .NET 10 *preview* runtime，`net10.0` framework-dependent
-   執行檔起不來（缺 10.0 正式版共用 runtime）。解法擇一：
-   - 各 csproj 加 `<RollForward>LatestMajor</RollForward>`（跑 SDK 11 附的 runtime）；或
-   - 發佈加 `--self-contained -r win-x64`。
-   收斂後補跑：Launcher(console 模式) + Updater 換版 smoke test。
+1. **端到端已驗證（2026-12-12）**：本機已裝 .NET 10 正式版 runtime（10.0.16），
+   console 模式完整跑過 `1.0.0 → 1.0.1 → 1.0.2` 熱換版：SHA256 驗證、selfcheck、
+   指標原子翻轉、子程序優雅 STOP drain（exit code=0）後毫秒級重生、同版本冪等重跑略過、
+   65 秒浸泡 pid 穩定。驗證過程中揪出並已修復兩個 bug（見 commit 歷史）：
+   ①Launcher 把「停止後 45 秒硬殺兜底」誤寫成全局等待上限，會把正常跑了 45 秒的子程序誤殺；
+   ②Updater 重推「正在運行的同版本」時會試圖刪除在用的版本目錄而崩潰，已加冪等護欄。
 2. **Launcher 本身如何更新**：Launcher 設計成幾乎不變。真要改它時用
    「把執行中的 `Launcher.exe` 改名為 `.old` → 放入新檔 → SCM 重啟」；
    rename 進行中 SCM 仍管舊 image，重啟後即新碼。改動要保守、少動。
