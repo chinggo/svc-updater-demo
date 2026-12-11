@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Launcher/Launcher.csproj" />
+  <Project Path="src/MyService/MyService.csproj" />
+  <Project Path="src/Updater/Updater.csproj" />
+</Solution>

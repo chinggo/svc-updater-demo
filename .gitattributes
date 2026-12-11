@@ -1,0 +1,13 @@
+# 統一用 LF 入庫，检出時由 git 依平台處理，避免 LF/CRLF 反覆跳動
+* text=auto
+
+# Windows 腳本與批次檔維持 CRLF 工作副本
+*.ps1   text eol=crlf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# 二進位檔不做換行處理
+*.zip   binary
+*.png   binary
+*.jpg   binary
+*.ico   binary
