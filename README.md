@@ -112,7 +112,7 @@ builder.Configuration
 
 ```
 [排程任務/SYSTEM] Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
-  1. 取得套件（--url 下載或本機路徑）
+  1. 取得套件（一律檔案形式：本機或 UNC 路徑）
   2. SHA256 驗證（解壓前做，髒檔不進 staging）
   3. 解壓到 versions\staging（含 zip-slip 路徑守衛）
   4. 讀 staging\package.json → 版本號與主程式名
@@ -237,7 +237,7 @@ dotnet build svc-updater-demo.slnx -c Release
 dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.0.0
 
 # 一次性安裝（系統管理員；先 init、再用 VS/dotnet publish 放入各元件）
-dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --url https://update.example.com/MyService-latest.zip
+dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
 
 # 發版打包（開發機；--share 可順帶推送更新來源）
 dotnet run --project tools/DevCli -c Release -- pack --version 1.0.1
@@ -271,7 +271,7 @@ dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
    Updater.exe MyService-1.2.3.zip --root <安裝根> --sha256 <hex>
    看業務日誌與 current.json 都正常，再推正式
 4. 正式機二選一：
-   a. 自動：排程 Updater 每 N 分鐘拉 latest.zip——內容版號與運行版不同才動作，
+   a. 自動：排程 Updater 每 N 分鐘讀更新來源的 MyService-latest.zip——內容版號與運行版不同才動作，
       相同則冪等略過（所以「沒新版時它自己晃來晃去但什麼都不做」）
    b. 手動：遠端 PowerShell 對各機跑 Updater.exe（zip 可以是 UNC 路徑，直接讀檔）
 5. 觀察：Launcher 日誌應依序出現「RESTART → 收到 STOP → drain → code=0 → 重生」，
@@ -296,18 +296,22 @@ dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
 
 ### 10.3 更新來源與完整性驗證的選項
 
+更新來源**一律檔案形式**（沒有 URL 下載）：Updater 的位置參數就是 zip 檔路徑，本機或 UNC 分享皆可；排程任務指向同一個檔案路徑，每隔 N 分鐘重讀一次——換版時檔案內容變了、指標自然會動。
+
 | 更新來源 | Updater 用法 | 適用 |
 |---|---|---|
-| 靜態 HTTP（IIS/nginx/NAS web） | `--url https://...`（排程可自動輪詢） | 多機、有 web 基建 |
-| 檔案 shares（UNC） | 位置參數直接給 `\\host\share\x.zip`（本機/UNC 路徑不走 HttpClient） | 內網、無 web |
+| 本機檔案路徑 | 位置參數直接給 `D:\update\MyService-1.0.1.zip` | 單機、手動推播 |
+| 檔案分享（UNC） | 位置參數直接給 `\\fileserver\update\MyService-latest.zip` | 多機；`DevCli publish --share` 負責覆蓋固定檔名推送新版 |
+
+排程式自動輪詢：`DevCli install --zip \\fileserver\update\MyService-latest.zip`（排程任務就是定時對這個路徑跑 Updater）。
 
 完整性驗證三級取捨（誠實記帳——排程＋固定雜湊有個真陷阱）：
 
 | 模式 | 做法 | 取捨 |
 |---|---|---|
 | 最嚴 | 手動推播時 `--sha256` 釘死雜湊 | 零信任來源，但每台都要人肉對 hash |
-| 排程＋釘雜湊 | 發版腳本連同「改寫排程任務參數」一起做：`schtasks /create /f /tn DemoSvc.Updater /tr "... --url ... --sha256 <新雜湊>" /sc minute /mo 15 /ru SYSTEM` | 自動且嚴謹；**舊排程釘舊 hash 會被新檔拒絕**，所以發版必須連任務一起重寫 |
-| 排程＋信 TLS | 排程不傳 `--sha256`，完整性只靠 HTTPS | 最省事；防禦力降為「來源可信度＋傳輸加密」，內網可接受 |
+| 排程＋釘雜湊 | 發版腳本連同「改寫排程任務參數」一起做：`schtasks /create /f /tn DemoSvc.Updater /tr "\"Updater.exe\" \"\\fileserver\update\MyService-latest.zip\" --root \"C:\MySvc\" --sha256 <新雜湊>\" /sc minute /mo 15 /ru SYSTEM` | 自動且嚴謹；**舊排程釘舊 hash 會被新檔拒絕**，所以發版必須連任務一起重寫 |
+| 排程＋信分享 | 排程不傳 `--sha256`，完整性靠分享資料夾的存取控制（ACL）與內網信任 | 最省事；防禦力降為「分享權限控管」，內網可接受 |
 
 ### 10.4 多機部署順序（建議）
 
@@ -336,7 +340,7 @@ dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.
 3. 註冊服務＋建更新器排程（系統管理員 PowerShell）：
 
 ```powershell
-dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --url https://update.example.com/MyService-latest.zip
+dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
 ```
 
 注意：
