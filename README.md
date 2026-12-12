@@ -1,6 +1,6 @@
 # svc-updater-demo — Chrome 式自更新 Windows 服務範例（.NET）
 
-> 目標：**更新過程不需要先停服務**。下載、驗證、落盤全部在背景完成，
+> 目標：**更新過程不需要先停服務**。讀檔、驗證、落盤全部在背景完成，
 > 生效只剩「子程序重生的毫秒級空檔」，且隨時可一鍵回滾。
 > 本機尚未跑過端到端驗證（見「已知問題」），程式碼與腳本以文件為準。
 
@@ -98,7 +98,7 @@ builder.Configuration
 |---|---|---|---|
 | **Launcher** | `src/Launcher` | 對 SCM 註冊並站崗；讀指標拉起子程序；轉發控制指令；崩潰退避重試；連錯自動回滾 | 幾乎永不（見 §9） |
 | **MyService** | `src/MyService` | 真正業務（範例為心跳 worker）；收 STOP 管道優雅退出；支援 `--selfcheck` | 每次發版 |
-| **Updater** | `src/Updater` | 下載→驗證→staging→更名就位→selfcheck→翻指標→通知重生→掃除舊版 | 偶尔（自包含，獨立於版本） |
+| **Updater** | `src/Updater` | 讀檔→驗證→staging→更名就位→selfcheck→翻指標→通知重生→掃除舊版 | 偶爾（自包含，獨立於版本） |
 
 ### Launcher 內 three 個關鍵類別
 
@@ -203,7 +203,7 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 | zip 路徑穿越 | Updater 內 zip-slip 守衛（解壓目標必須在 staging 下） | 已有，足夠 |
 | 任意程式發 RESTART | 具名管道預設同機同權限群組可存取 | 給 `.ctl` 管道指定 PipeSecurity，只允許服務 SID 與 SYSTEM |
 | 安裝目錄遭灌檔 | 服務目錄 ACL：`DevCli install` 只授 `NT SERVICE\<服務名>` 對 `versions\`、`current.json` 寫入 | 不要把 Launcher.exe 所在資料夾給一般用戶可寫 |
-| 更新來源被劫持 | HTTPS 下載 | 來源端加發佈簽名清單（版本+雜湊簽章），updater 只信清單 |
+| 更新來源被替換（惡意換檔） | 更新來源一律檔案：分享 ACL 控管；手動推播可釘 `--sha256` | 來源端加發佈簽名清單（版本+雜湊簽章），updater 只信清單 |
 
 權限分工建議：**Launcher/服務跑一般服務帳戶**（只有 §上表的寫入範圍），
 **Updater 由 SYSTEM 排程任務執行**（需要安裝層級寫入時）。兩邊靠 `current.json` 協作，
