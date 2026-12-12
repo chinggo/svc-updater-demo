@@ -253,6 +253,62 @@ C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
   異常退出會記「連錯第 N 次」，第 3 次自動回滾並記帳。
 - 更新沒生效？多半是 Updater 連線不到 `DemoSvc.ctl`（服務沒跑）→ 指標已翻，重啟服務即生效。
 
+### 10.1 發版 Runbook（Release）
+
+```
+[Release 端]
+1. 版號紀律：唯一且遞增（1.2.3 或 2026.12.12.1），不重用舊號——
+   版本目錄名就是身份，Up­dater 與 Prune 都靠它判斷新舊
+2. .\scripts\publish-release.ps1 -Version 1.2.3 [-ShareDir \\nas\update]
+   → 打包（含 SHA256）；給 -ShareDir 就順帶推送「MyService-latest.zip」固定檔名
+3. Staging 先導（強烈建議，正式機之前）：
+   Updater.exe MyService-1.2.3.zip --root <安裝根> --sha256 <hex>
+   看業務日誌與 current.json 都正常，再推正式
+4. 正式機二選一：
+   a. 自動：排程 Updater 每 N 分鐘拉 latest.zip——內容版號與運行版不同才動作，
+      相同則冪等略過（所以「沒新版時它自己晃來晃去但什麼都不做」）
+   b. 手動：遠端 PowerShell 對各機跑 Updater.exe（zip 可以是 UNC 路徑，直接讀檔）
+5. 觀察：Launcher 日誌應依序出現「RESTART → 收到 STOP → drain → code=0 → 重生」，
+   current.json 的 version/previousVersion 正確
+6. 記錄：版號＋SHA256 存進 release log——這是回滾目標與查帳依據
+```
+
+### 10.2 回滾
+
+| 方式 | 觸發 | 動作 |
+|---|---|---|
+| 自動 | 同版本 60 秒內連錯 3 次 | Launcher 把指標切回 `previousVersion`（§6） |
+| 手動 | 人工判斷有問題 | `.\scripts\rollback-service.ps1`（預設回 previousVersion，或 `-TargetVersion` 指定） |
+
+限制與注意：
+- `versions\` 只保留最近 3 套（PruneOldVersions）——回滾窗口有限，要留更長就調那個參數；
+  需要長期保留某版時，把它複製到 versions 外、指標直接指向該處也可行（Launcher 只認路徑）。
+- 手動回滾後 `previousVersion` 語意會交換（指向「被回滾掉的那版」），連續回滾時用
+  `-TargetVersion` 明確指定，別依賴 previousVersion 鏈。
+- 回滾只換程式，**不動機器狀態**（根目錄配置/資料跨版本共用）——確認新版沒有寫入
+  不相容的 schema；有的話回滾前要準備資料降版腳本。
+
+### 10.3 更新來源與完整性驗證的選項
+
+| 更新來源 | Updater 用法 | 適用 |
+|---|---|---|
+| 靜態 HTTP（IIS/nginx/NAS web） | `--url https://...`（排程可自動輪詢） | 多機、有 web 基建 |
+| 檔案 shares（UNC） | 位置參數直接給 `\\host\share\x.zip`（本機/UNC 路徑不走 HttpClient） | 內網、無 web |
+
+完整性驗證三級取捨（誠實記帳——排程＋固定雜湊有個真陷阱）：
+
+| 模式 | 做法 | 取捨 |
+|---|---|---|
+| 最嚴 | 手動推播時 `--sha256` 釘死雜湊 | 零信任來源，但每台都要人肉對 hash |
+| 排程＋釘雜湊 | 發版腳本連同「改寫排程任務參數」一起做：`schtasks /create /f /tn DemoSvc.Updater /tr "... --url ... --sha256 <新雜湊>" /sc minute /mo 15 /ru SYSTEM` | 自動且嚴謹；**舊排程釘舊 hash 會被新檔拒絕**，所以發版必須連任務一起重寫 |
+| 排程＋信 TLS | 排程不傳 `--sha256`，完整性只靠 HTTPS | 最省事；防禦力降為「來源可信度＋傳輸加密」，內網可接受 |
+
+### 10.4 多機部署順序（建議）
+
+1. Staging 一台（手動推＋--sha256）→ 觀察至少一個業務週期
+2. 正式機分批：先 1 台非關鍵 → 全量；排程模式天然分批（各機輪詢時點不同）
+3. 每批之間看 Launcher 日誌與業務指標；有異狀就該批停推＋回滾
+
 ## 11. 與 Chrome 機制的對照
 
 | Chrome | 本範例 |
