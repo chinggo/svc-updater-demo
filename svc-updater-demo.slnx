@@ -2,4 +2,5 @@
   <Project Path="src/Launcher/Launcher.csproj" />
   <Project Path="src/MyService/MyService.csproj" />
   <Project Path="src/Updater/Updater.csproj" />
+  <Project Path="tools/DevCli/DevCli.csproj" />
 </Solution>

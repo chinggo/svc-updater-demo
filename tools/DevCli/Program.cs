@@ -1,0 +1,256 @@
+// DevCli — Chrome 式自更新服務的開發/發布/維運工具（純 .NET，無任何外來腳本依賴）
+// 用法：
+//   DevCli pack     --version 1.0.3 [--out out]
+//   DevCli publish  --version 1.0.3 [--share \\nas\update]
+//   DevCli install  [--dir C:\MySvc] [--service DemoSvc] [--url https://...] [--sha256 <hex>] [--interval 15]
+//   DevCli rollback [--dir C:\MySvc] [--service DemoSvc] [--target 1.0.2]
+//   DevCli uninstall [--service DemoSvc]
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+var cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+var opt = ParseFlags(args.Skip(1).ToArray());
+
+try
+{
+    return cmd switch
+    {
+        "pack" => Pack(opt),
+        "publish" => Publish(opt),
+        "install" => Install(opt),
+        "rollback" => Rollback(opt),
+        "uninstall" => Uninstall(opt),
+        _ => Usage(),
+    };
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine($"DevCli 失敗：{ex.Message}");
+    return 1;
+}
+
+// ───────── 指令 ─────────
+
+/// <summary>打包：publish MyService → 加 package.json → zip → 列 SHA256。</summary>
+static int Pack(Dictionary<string, string> o)
+{
+    var version = Opt(o, "version");
+    if (string.IsNullOrWhiteSpace(version))
+    {
+        Console.Error.WriteLine("pack 需要 --version");
+        return 2;
+    }
+
+    string repo = FindRepoRoot();
+    string proj = Path.Combine(repo, "src", "MyService", "MyService.csproj");
+    string outDir = Path.Combine(repo, Opt(o, "out") ?? "out");
+    string stage = Path.Combine(Path.GetTempPath(), $"svc-pack-{version}-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(stage);
+    try
+    {
+        int rc = Run("dotnet", $"publish \"{proj}\" -c Release -o \"{stage}\" --nologo -v q");
+        if (rc != 0)
+        {
+            Console.Error.WriteLine("dotnet publish 失敗");
+            return rc;
+        }
+
+        // 套件清單：Updater 靠它決定目錄名與主程式
+        File.WriteAllText(Path.Combine(stage, "package.json"),
+            JsonSerializer.Serialize(new PackageManifest(version, "MyService.exe"), Json.Web));
+
+        Directory.CreateDirectory(outDir);
+        string zip = Path.Combine(outDir, $"MyService-{version}.zip");
+        if (File.Exists(zip)) File.Delete(zip);
+        ZipFile.CreateFromDirectory(stage, zip);
+
+        string sha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(zip)));
+        Console.WriteLine($"套件：{zip}");
+        Console.WriteLine($"SHA256：{sha}");
+        return 0;
+    }
+    finally
+    {
+        try { Directory.Delete(stage, true); } catch { /* ignore */ }
+    }
+}
+
+/// <summary>發版：pack 後推送更新來源（固定檔名 latest.zip 給排程用）。</summary>
+static int Publish(Dictionary<string, string> o)
+{
+    int rc = Pack(o);
+    if (rc != 0) return rc;
+    string version = o["version"];
+    string zip = Path.Combine(FindRepoRoot(), "out", $"MyService-{version}.zip");
+
+    var share = Opt(o, "share");
+    if (!string.IsNullOrEmpty(share))
+    {
+        Directory.CreateDirectory(share);
+        File.Copy(zip, Path.Combine(share, $"MyService-{version}.zip"), overwrite: true);
+        // 排程任務用固定檔名指向最新版：內容換掉、內部版號換掉，指標自然會動
+        File.Copy(zip, Path.Combine(share, "MyService-latest.zip"), overwrite: true);
+        Console.WriteLine($"已推送更新來源：{Path.Combine(share, "MyService-latest.zip")}");
+    }
+    Console.WriteLine("建議流程：先 staging 先導一台（--sha256 釘雜湊）→ 驗證後再推正式（README §10.1/§10.4）");
+    return 0;
+}
+
+/// <summary>一次性安裝：建目錄、註冊服務、ACL、更新器排程、啟動。</summary>
+static int Install(Dictionary<string, string> o)
+{
+    string dir = Opt(o, "dir") ?? @"C:\MySvc";
+    string svc = Opt(o, "service") ?? "DemoSvc";
+    var url = Opt(o, "url");
+    var sha = Opt(o, "sha256");
+    int interval = int.TryParse(Opt(o, "interval"), out var n) && n > 0 ? n : 15;
+
+    if (!File.Exists(Path.Combine(dir, "current.json")))
+    {
+        Console.Error.WriteLine($"缺少 {dir}\\current.json，請先完成安裝佈局（見 README §2）");
+        return 1;
+    }
+
+    // 機器狀態目錄（日誌/資料絕不能放進版本目錄——舊版會被 Prune 掃除）
+    foreach (var d in new[] { "versions", "logs", "data" })
+        Directory.CreateDirectory(Path.Combine(dir, d));
+
+    string launcher = Path.Combine(dir, "Launcher.exe");
+    Check(Run("sc.exe", $"create {svc} binPath= \"{launcher}\" start= auto"));
+    Check(Run("sc.exe", $"description {svc} \"Chrome 式自更新服務（並存版本目錄＋常駐 Launcher）\""));
+    Check(Run("sc.exe", $"failure {svc} reset= 86400 actions= restart/5000/restart/10000/restart/30000"));
+    Check(Run("sc.exe", $"timeout {svc} servicespipe= 60000"));
+    Check(Run("icacls", $"\"{dir}\" /grant \"NT SERVICE\\{svc}\":(OI)(CI)M /T"));
+
+    if (!string.IsNullOrEmpty(url))
+    {
+        string updater = Path.Combine(dir, "Updater", "Updater.exe");
+        string taskCmd = $"\"{updater}\" --url {url} --root \"{dir}\""
+            + (sha is null ? "" : $" --sha256 {sha}");
+        Check(Run("schtasks",
+            $"/create /f /tn {svc}.Updater /tr \"{taskCmd.Replace("\"", "\\\"")}\" /sc minute /mo {interval} /ru SYSTEM"));
+    }
+
+    Check(Run("sc.exe", $"start {svc}"));
+    Console.WriteLine($"已安裝並啟動 {svc}；更新器排程{(url is null ? "未建立（未提供 --url）" : "已建立")}");
+    return 0;
+}
+
+/// <summary>手動回滾：指標切回舊版＋重啟服務（自動回滾是 Launcher 的連錯策略，README §6）。</summary>
+static int Rollback(Dictionary<string, string> o)
+{
+    string dir = Opt(o, "dir") ?? @"C:\MySvc";
+    string svc = Opt(o, "service") ?? "DemoSvc";
+    string currentFile = Path.Combine(dir, "current.json");
+    if (!File.Exists(currentFile))
+    {
+        Console.Error.WriteLine($"找不到 {currentFile}");
+        return 1;
+    }
+
+    var cur = JsonSerializer.Deserialize<VersionState>(File.ReadAllText(currentFile), Json.Web);
+    var target = Opt(o, "target") ?? cur?.PreviousVersion;
+    if (string.IsNullOrEmpty(target))
+        throw new InvalidOperationException("current.json 無 previousVersion，請用 --target 指定");
+    if (!Directory.Exists(Path.Combine(dir, "versions", target)))
+    {
+        Console.Error.WriteLine($"versions\\{target} 不存在（可能被 PruneOldVersions 掃除，只保留最近 3 套）");
+        return 1;
+    }
+
+    Console.WriteLine($"指標 {cur?.Version} → {target}，重啟服務生效");
+    Run("sc.exe", $"stop {svc}");
+
+    // 原子翻指標（與 Updater 同邏輯：tmp + File.Replace）
+    var state = new VersionState(target, cur?.Version, DateTimeOffset.Now);
+    var tmp = currentFile + ".tmp";
+    File.WriteAllText(tmp, JsonSerializer.Serialize(state, Json.Indented));
+    if (File.Exists(currentFile)) File.Replace(tmp, currentFile, null);
+    else File.Move(tmp, currentFile);
+
+    Check(Run("sc.exe", $"start {svc}"));
+    Console.WriteLine($"回滾完成：服務將以 v{target} 運行");
+    return 0;
+}
+
+static int Uninstall(Dictionary<string, string> o)
+{
+    string svc = Opt(o, "service") ?? "DemoSvc";
+    Run("schtasks", $"/delete /tn {svc}.Updater /f"); // 任務可能不存在，忽略結果
+    Check(Run("sc.exe", $"stop {svc}"));
+    Check(Run("sc.exe", $"delete {svc}"));
+    Console.WriteLine($"{svc} 已卸載（檔案目錄請自行刪除）");
+    return 0;
+}
+
+static int Usage()
+{
+    Console.WriteLine(
+        "DevCli — Chrome 式自更新服務的工具（純 .NET）\n" +
+        "  DevCli pack     --version 1.0.3 [--out out]\n" +
+        "  DevCli publish  --version 1.0.3 [--share \\\\nas\\update]\n" +
+        "  DevCli install  [--dir C:\\MySvc] [--service DemoSvc] [--url https://...] [--sha256 <hex>] [--interval 15]\n" +
+        "  DevCli rollback [--dir C:\\MySvc] [--service DemoSvc] [--target 1.0.2]\n" +
+        "  DevCli uninstall [--service DemoSvc]");
+    return 2;
+}
+
+// ───────── 小工具 ─────────
+
+/// <summary>--key value 或 --flag 旗標；空字串視為未提供。</summary>
+static Dictionary<string, string> ParseFlags(string[] a)
+{
+    var o = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    for (int i = 0; i < a.Length; i++)
+    {
+        if (!a[i].StartsWith("--")) continue;
+        var key = a[i][2..];
+        o[key] = (i + 1 < a.Length && !a[i + 1].StartsWith("--")) ? a[++i] : "";
+    }
+    return o;
+}
+
+static string? Opt(Dictionary<string, string> o, string key) =>
+    o.TryGetValue(key, out var v) && v.Length > 0 ? v : null;
+
+static string FindRepoRoot()
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "svc-updater-demo.slnx")))
+        dir = dir.Parent;
+    return dir?.FullName ?? throw new InvalidOperationException("找不到 repo 根目錄（svc-updater-demo.slnx）");
+}
+
+/// <summary>執行外部指令（sc/schtasks/icacls/dotnet），收乾輸出後回傳 exit code。</summary>
+static int Run(string exe, string arguments)
+{
+    var psi = new ProcessStartInfo(exe, arguments)
+    {
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+    };
+    using var p = Process.Start(psi)!;
+    var stdout = p.StandardOutput.ReadToEndAsync();
+    var stderr = p.StandardError.ReadToEndAsync();
+    p.WaitForExit();
+    if (!string.IsNullOrWhiteSpace(stdout.Result)) Console.WriteLine(stdout.Result.Trim());
+    if (!string.IsNullOrWhiteSpace(stderr.Result)) Console.Error.WriteLine(stderr.Result.Trim());
+    return p.ExitCode;
+}
+
+static void Check(int rc)
+{
+    if (rc != 0) throw new InvalidOperationException($"外部指令回傳 {rc}");
+}
+
+file static class Json
+{
+    public static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+    public static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+}
+
+internal sealed record PackageManifest(string Version, string Entry);
+internal sealed record VersionState(string Version, string? PreviousVersion, DateTimeOffset UpdatedAt);
