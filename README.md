@@ -190,8 +190,8 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 3. 所有 `BackgroundService` 務必響應 `CancellationToken`，把「停止接新工作」與
    「drain 在途工作」分開處理（見 `Worker.cs` 註解）。
 4. 加 `--selfcheck` 指令：只驗證起得來（組態/相依可初始化），**不要綁正式端口**。
-5. 每次發版走 `make-package.ps1` 出 zip（內含 `package.json`），交更新來源託管。
-6. 一次性安裝 `install-service.ps1`；**之後 SCM 永遠不用再動**。
+5. 每次發版走 `DevCli publish`（或單打包 `DevCli pack`）出 zip（內含 `package.json`），交更新來源託管。
+6. 一次性安裝 `DevCli install`；**之後 SCM 永遠不用再動**。
 7. 若你的服務目前用 `Hosting.WindowsServices` 直接註冊自己：改由 Launcher 註冊，
    原服務降為子程序（拿掉 `AddWindowsService`）。
 
@@ -202,7 +202,7 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 | 套件被替換 | SHA256 校驗（`--sha256`） | 改驗 Authenticode 簽名（發版憑證釘死），SHA256 只做完整性 |
 | zip 路徑穿越 | Updater 內 zip-slip 守衛（解壓目標必須在 staging 下） | 已有，足夠 |
 | 任意程式發 RESTART | 具名管道預設同機同權限群組可存取 | 給 `.ctl` 管道指定 PipeSecurity，只允許服務 SID 與 SYSTEM |
-| 安裝目錄遭灌檔 | 服務目錄 ACL：`install-service.ps1` 只授 `NT SERVICE\<服務名>` 對 `versions\`、`current.json` 寫入 | 不要把 Launcher.exe 所在資料夾給一般用戶可寫 |
+| 安裝目錄遭灌檔 | 服務目錄 ACL：`DevCli install` 只授 `NT SERVICE\<服務名>` 對 `versions\`、`current.json` 寫入 | 不要把 Launcher.exe 所在資料夾給一般用戶可寫 |
 | 更新來源被劫持 | HTTPS 下載 | 來源端加發佈簽名清單（版本+雜湊簽章），updater 只信清單 |
 
 權限分工建議：**Launcher/服務跑一般服務帳戶**（只有 §上表的寫入範圍），
@@ -233,18 +233,21 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 # 建置
 dotnet build svc-updater-demo.slnx -c Release
 
-# 一次性安裝（系統管理員 PowerShell）
-.\scripts\install-service.ps1 -InstallDir C:\MySvc -ServiceName DemoSvc
+# 一次性安裝（系統管理員；需先完成 §2 安裝佈局）
+dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --url https://update.example.com/MyService-latest.zip
 
-# 發版打包（開發機）
-.\scripts\make-package.ps1 -Version 1.0.1
+# 發版打包（開發機；--share 可順帶推送更新來源）
+dotnet run --project tools/DevCli -c Release -- pack --version 1.0.1
 
 # 手動更新一台機器
 C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
 
 # 只看效果不重啟：--no-restart（指標先翻，下次服務啟動生效）
+# 回滾（預設回 previousVersion，或 --target 指定）
+dotnet run --project tools/DevCli -c Release -- rollback --dir C:\MySvc --service DemoSvc
+
 # 卸載
-.\scripts\uninstall-service.ps1 -ServiceName DemoSvc
+dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
 ```
 
 除錯視角：
@@ -258,9 +261,9 @@ C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
 ```
 [Release 端]
 1. 版號紀律：唯一且遞增（1.2.3 或 2026.12.12.1），不重用舊號——
-   版本目錄名就是身份，Up­dater 與 Prune 都靠它判斷新舊
-2. .\scripts\publish-release.ps1 -Version 1.2.3 [-ShareDir \\nas\update]
-   → 打包（含 SHA256）；給 -ShareDir 就順帶推送「MyService-latest.zip」固定檔名
+   版本目錄名就是身份，Updater 與 Prune 都靠它判斷新舊
+2. DevCli publish --version 1.2.3 [--share \\nas\update]
+   → 打包（含 SHA256）；給 --share 就順帶推送「MyService-latest.zip」固定檔名
 3. Staging 先導（強烈建議，正式機之前）：
    Updater.exe MyService-1.2.3.zip --root <安裝根> --sha256 <hex>
    看業務日誌與 current.json 都正常，再推正式
@@ -278,7 +281,7 @@ C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
 | 方式 | 觸發 | 動作 |
 |---|---|---|
 | 自動 | 同版本 60 秒內連錯 3 次 | Launcher 把指標切回 `previousVersion`（§6） |
-| 手動 | 人工判斷有問題 | `.\scripts\rollback-service.ps1`（預設回 previousVersion，或 `-TargetVersion` 指定） |
+| 手動 | 人工判斷有問題 | `DevCli rollback`（預設回 previousVersion，或 `--target` 指定） |
 
 限制與注意：
 - `versions\` 只保留最近 3 套（PruneOldVersions）——回滾窗口有限，要留更長就調那個參數；
