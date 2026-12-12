@@ -1,5 +1,6 @@
 // DevCli — Chrome 式自更新服務的開發/發布/維運工具（純 .NET，無任何外來腳本依賴）
 // 用法：
+//   DevCli init     --dir C:\MySvc --version 1.0.0
 //   DevCli pack     --version 1.0.3 [--out out]
 //   DevCli publish  --version 1.0.3 [--share \\nas\update]
 //   DevCli install  [--dir C:\MySvc] [--service DemoSvc] [--url https://...] [--sha256 <hex>] [--interval 15]
@@ -17,6 +18,7 @@ try
 {
     return cmd switch
     {
+        "init" => Init(opt),
         "pack" => Pack(opt),
         "publish" => Publish(opt),
         "install" => Install(opt),
@@ -189,12 +191,49 @@ static int Usage()
 {
     Console.WriteLine(
         "DevCli — Chrome 式自更新服務的工具（純 .NET）\n" +
+        "  DevCli init     --dir C:\\MySvc --version 1.0.0\n" +
         "  DevCli pack     --version 1.0.3 [--out out]\n" +
         "  DevCli publish  --version 1.0.3 [--share \\\\nas\\update]\n" +
         "  DevCli install  [--dir C:\\MySvc] [--service DemoSvc] [--url https://...] [--sha256 <hex>] [--interval 15]\n" +
         "  DevCli rollback [--dir C:\\MySvc] [--service DemoSvc] [--target 1.0.2]\n" +
         "  DevCli uninstall [--service DemoSvc]");
     return 2;
+}
+
+/// <summary>初次部署前置：預建安裝佈局（目錄＋current.json＋初版 package.json），
+/// 之後用 VS 發布（或 dotnet publish）放入各元件，再 DevCli install 註冊。</summary>
+static int Init(Dictionary<string, string> o)
+{
+    string dir = Opt(o, "dir") ?? @"C:\MySvc";
+    string version = Opt(o, "version") ?? "1.0.0";
+
+    if (File.Exists(Path.Combine(dir, "current.json")))
+    {
+        Console.Error.WriteLine($"{dir}\\current.json 已存在——這目錄已初始化；要重來請先手動清空");
+        return 1;
+    }
+
+    Directory.CreateDirectory(dir);
+    // 機器狀態目錄（日誌/資料絕不能放進版本目錄——舊版會被 Prune 掃除）
+    foreach (var d in new[] { "versions", "logs", "data" })
+        Directory.CreateDirectory(Path.Combine(dir, d));
+
+    // 初版目錄：MyService.exe 之後由 VS/dotnet publish 放進來（package.json 不會被刪）
+    var verDir = Path.Combine(dir, "versions", version);
+    Directory.CreateDirectory(verDir);
+    File.WriteAllText(Path.Combine(verDir, "package.json"),
+        JsonSerializer.Serialize(new PackageManifest(version, "MyService.exe"), Json.Web));
+
+    // 指標：Launcher 靠它決定要拉起哪個版本（Updater/rollback 之後會原子翻轉它）
+    var state = new VersionState(version, null, DateTimeOffset.Now);
+    File.WriteAllText(Path.Combine(dir, "current.json"),
+        JsonSerializer.Serialize(state, Json.Indented));
+
+    Console.WriteLine($"已建立安裝佈局：{dir}（初版 v{version}）");
+    Console.WriteLine("下一步：");
+    Console.WriteLine("  1. VS 對 Launcher/Updater/MyService 按右鍵→發布（資料夾），或 dotnet publish（README §10.5）");
+    Console.WriteLine($"  2. DevCli install --dir {dir} --service <服務名> [--url <更新來源>]");
+    return 0;
 }
 
 // ───────── 小工具 ─────────
