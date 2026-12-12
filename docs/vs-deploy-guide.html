@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VS 部署指南（新手版）— Chrome 式自更新服務</title>
+<style>
+  :root{
+    --fg-fb:#18181b; --muted-fb:#52525b; --accent-fb:#0f6cbd; --border-fb:#e4e4e7; --card-fb:#f4f4f5;
+  }
+  .fg{color:var(--foreground,var(--fg-fb))}
+  .muted{color:var(--muted-foreground,var(--muted-fb))}
+  .wrap{padding:4px 2px 48px;max-width:100%}
+  h1{font-size:1.5rem;line-height:1.3;margin:18px 0 4px}
+  h2{font-size:1.15rem;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--border,var(--border-fb))}
+  h3{font-size:1rem;margin:20px 0 8px}
+  p,li{line-height:1.75}
+  .sub{color:var(--muted-foreground,var(--muted-fb));margin:0 0 6px}
+  code,kbd{font-family:ui-monospace,Consolas,monospace;font-size:.92em}
+  pre{background:var(--card,var(--card-fb));border:1px solid var(--border,var(--border-fb));border-radius:8px;padding:10px 12px;overflow-x:auto;line-height:1.6;margin:8px 0}
+  pre code{white-space:pre}
+  .cmd{color:var(--foreground,var(--fg-fb));font-weight:600}
+  .ok{color:var(--accent,var(--accent-fb));font-weight:600}
+  table{border-collapse:collapse;width:100%;margin:10px 0;font-size:.95rem}
+  th,td{border:1px solid var(--border,var(--border-fb));padding:7px 10px;text-align:left;vertical-align:top;line-height:1.6}
+  th{background:var(--card,var(--card-fb))}
+  .card{background:var(--card,var(--card-fb));border:1px solid var(--border,var(--border-fb));border-radius:10px;padding:12px 14px;margin:10px 0}
+  .warn{border-color:var(--accent,var(--accent-fb))}
+  .stepnum{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:var(--accent,var(--accent-fb));color:var(--card,var(--card-fb));font-weight:700;margin-right:8px;flex:none}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:12px 0}
+  .chip{border:1px solid var(--border,var(--border-fb));background:var(--card,var(--card-fb));border-radius:999px;padding:4px 12px;font-size:.9rem}
+  .chip.hot{border-color:var(--accent,var(--accent-fb));color:var(--accent,var(--accent-fb));font-weight:600}
+  .arrow{color:var(--muted-foreground,var(--muted-fb))}
+  .diagram{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:12px 0}
+  .box{border:1px solid var(--border,var(--border-fb));border-radius:10px;padding:10px 12px;background:var(--card,var(--card-fb));min-width:150px;flex:1}
+  .box b{display:block;margin-bottom:4px}
+  .box.accentbox{border-color:var(--accent,var(--accent-fb))}
+  .mid{display:flex;align-items:center;color:var(--muted-foreground,var(--muted-fb));font-size:1.2rem;flex:none}
+  .mock{border:1px solid var(--border,var(--border-fb));border-radius:10px;overflow:hidden;background:var(--card,var(--card-fb));margin:10px 0;max-width:560px}
+  .mock .bar{padding:6px 12px;border-bottom:1px solid var(--border,var(--border-fb));font-size:.85rem;color:var(--muted-foreground,var(--muted-fb))}
+  .mock .body{padding:10px 14px;font-size:.92rem}
+  .mock ul{list-style:none;margin:0;padding:0}
+  .mock li{padding:3px 0}
+  .hl{color:var(--accent,var(--accent-fb));font-weight:700}
+  .btnfake{display:inline-block;border:1px solid var(--accent,var(--accent-fb));color:var(--accent,var(--accent-fb));border-radius:6px;padding:3px 16px;font-weight:700}
+  details{border:1px solid var(--border,var(--border-fb));border-radius:8px;padding:8px 12px;margin:8px 0;background:var(--card,var(--card-fb))}
+  summary{cursor:pointer;font-weight:600}
+  details p{margin:8px 0 4px}
+  .kv dt{font-weight:700;margin-top:10px}
+  .kv dd{margin:2px 0 0 0;color:var(--muted-foreground,var(--muted-fb));line-height:1.7}
+  .small{font-size:.88rem}
+  .path{font-family:ui-monospace,Consolas,monospace;font-size:.9em}
+</style>
+</head>
+<body>
+<div class="wrap fg">
+
+<h1>Chrome 式自更新服務 · VS 部署指南（新手版）</h1>
+<p class="sub">適用對象：完全沒有接觸過這套範例的人 · 讀完約 10 分鐘 · 全程只需「複製貼上」與「滑鼠右鍵」</p>
+
+<div class="chips">
+  <span class="chip hot">步驟 1：init 建佈局</span><span class="arrow">→</span>
+  <span class="chip hot">步驟 2：VS 發布 ×3</span><span class="arrow">→</span>
+  <span class="chip hot">步驟 3：install 註冊服務</span><span class="arrow">→</span>
+  <span class="chip hot">步驟 4：確認有在跑</span>
+</div>
+
+<h2>0. 先花 30 秒看懂它在幹嘛（餐廳類比）</h2>
+<p>把這套系統想成一間<strong>永遠不歇業的餐廳</strong>。更新菜色（升級程式）時，<strong>餐廳不用打烊</strong>——這正是「不用先停止服務再更新」的核心：</p>
+<table>
+  <tr><th style="width:32%">元件</th><th style="width:20%">餐廳角色</th><th>它負責什麼</th></tr>
+  <tr><td class="path">Launcher.exe</td><td>店長</td><td>每天開店（服務啟動）時，看牆上便利貼（<span class="path">current.json</span>）決定今天哪位廚師上班；廚師出狀況就叫新的來。<strong>店長自己幾乎不換，Windows 服務指向的永遠是他。</strong></td></tr>
+  <tr><td class="path">MyService.exe</td><td>廚師</td><td>真正做事的（你的業務邏輯）。<strong>隨時可以換人</strong>，換人只發生在「後場」，外場（系統服務）感覺不到。</td></tr>
+  <tr><td class="path">versions\1.0.0\</td><td>廚師休息室</td><td>每個版本一間、並存放在 <span class="path">versions\</span> 裡；新廚師準備好、確認能上崗，店長才換人。</td></tr>
+  <tr><td class="path">Updater.exe</td><td>快遞員</td><td>把新裝備（zip 套件檔）送來、在休息室組裝（staging）、確認能上崗（selfcheck），然後<strong>改牆上便利貼</strong>（原子翻轉指標）、通知店長換人。更新來源一律是<strong>檔案</strong>（本機路徑或內網共用資料夾），沒有 URL 下載。</td></tr>
+  <tr><td class="path">current.json</td><td>牆上便利貼</td><td>「今天由 v1.0.0 的廚師上班」。全部元件只信這一張紙。</td></tr>
+  <tr><td class="path">DevCli</td><td>總部工具箱</td><td>你（開發者）用的：建店、開店手冊、回滾工具。<strong>部署完它就功成身退</strong>，不在服務裡。</td></tr>
+</table>
+
+<h3>元件關係圖</h3>
+<div class="diagram">
+  <div class="box"><b>Windows（SCM）</b><span class="small muted">服務控制器。開機/手動啟動時，只認 Launcher.exe</span></div>
+  <div class="mid">→</div>
+  <div class="box accentbox"><b>Launcher.exe（常駐）</b><span class="small muted">讀便利貼 → 拉起對應版本的廚師子程序；收快遞員通知就換人</span></div>
+  <div class="mid">→</div>
+  <div class="box"><b>MyService.exe（子程序）</b><span class="small muted">真正跑業務；可被無痛替換</span></div>
+</div>
+<div class="diagram">
+  <div class="box"><b>排程（每 15 分鐘）</b><span class="small muted">叫快遞員來一趟</span></div>
+  <div class="mid">→</div>
+  <div class="box"><b>Updater.exe</b><span class="small muted">讀 zip（本機/UNC）→ 驗 SHA256 → 組裝 → 試機 → 翻便利貼 → 喊「RESTART」</span></div>
+  <div class="mid">→</div>
+  <div class="box accentbox"><b>Launcher 換人</b><span class="small muted">對舊廚師說 STOP → 他優雅收尾退出 → 拉新廚師。全程服務不停</span></div>
+</div>
+
+<h2>1. 部署完成後，磁碟上會是什麼樣子</h2>
+<p>全部東西都住在一個安裝目錄（本指南用 <span class="path">C:\MySvc</span> 當例子）：</p>
+<pre><code>C:\MySvc\                          ← 安裝根目錄（「店」）
+├─ Launcher.exe                    ← 店長（Windows 服務指向他）
+├─ current.json                    ← 便利貼（現在跑哪個版本）
+├─ Updater\
+│   └─ Updater.exe                 ← 快遞員（不進 versions，避免被大掃除清掉）
+├─ versions\
+│   └─ 1.0.0\                      ← 第一間休息室（每個版本一格）
+│       ├─ MyService.exe           ← 廚師（真正做事的）
+│       └─ package.json            ← 這格休息室的身分卡（版號）
+├─ logs\                           ← 日誌（機器狀態，升級永不動它）
+└─ data\                           ← 業務資料（同上）</code></pre>
+<table>
+  <tr><th>誰建立</th><th>建立什麼</th><th>什麼時候</th></tr>
+  <tr><td class="path">DevCli init</td><td>整個目錄骨架＋<span class="path">current.json</span>＋初版 <span class="path">package.json</span></td><td>步驟 1（一次性）</td></tr>
+  <tr><td class="path">VS 發布</td><td>Launcher.exe、Updater\、versions\1.0.0\ 的程式檔</td><td>步驟 2（一次性；之後改版不走 VS）</td></tr>
+  <tr><td class="path">DevCli install</td><td>Windows 服務註冊＋更新器排程</td><td>步驟 3（一次性）</td></tr>
+  <tr><td>系統／程式</td><td>日誌、資料、舊版本殘留</td><td>運行期間自動</td></tr>
+</table>
+<div class="card warn"><strong>為什麼 repo（原始碼資料夾）裡看不到 current.json？</strong><br>
+因為它是「<u>部署產物</u>」，不是原始碼——就像原始碼裡也不會有 <span class="path">bin\</span>。它只出現在<b>目標機器的安裝目錄裡</b>，由步驟 1 的 <span class="path">DevCli init</span> 生成。</div>
+
+<h2>2. 開始前的準備（核對這三件事）</h2>
+
+<h3>2.1 目標機器裝好 .NET 10 Runtime</h3>
+<p>打開 PowerShell（一般權限即可），輸入：</p>
+<pre><code><span class="cmd">dotnet --list-runtimes</span></code></pre>
+<p>輸出的某一行的開頭應該是 <span class="path">Microsoft.NETCore.App 10.0.x</span>。<br>
+<span class="ok">有</span> → 繼續。<span class="ok">沒有</span> → 到 dotnet.microsoft.com 裝「ASP.NET Core Runtime 10.0」（或 .NET Runtime 10.0）x64 再回來。</p>
+
+<h3>2.2 Visual Studio 開好方案、切到 Release</h3>
+<ol>
+  <li>VS 開 <span class="path">D:\Projects\1. Personal\svc-updater-demo\svc-updater-demo.slnx</span>（檔名結尾是 <b>slnx</b>）。</li>
+  <li>工具列中間有一個下拉選單（預設顯示「Debug」），<strong>切成「Release」</strong>。部署用的程式一律 Release 版。</li>
+</ol>
+
+<h3>2.3 準備「系統管理員」PowerShell</h3>
+<p>步驟 3 要註冊 Windows 服務，<strong>一定要系統管理員權限</strong>：</p>
+<ol>
+  <li>按鍵盤 <kbd>Win</kbd> 鍵，輸入 <span class="path">powershell</span>。</li>
+  <li>在結果「Windows PowerShell」上按<strong>右鍵</strong> → <strong>以系統管理員身分執行</strong> → 彈出 UAC 確認框就選「是」。</li>
+  <li>視窗標題列出現「系統管理員」字樣就對了。這個視窗留著，步驟 1、3、4 都要用它。</li>
+</ol>
+<div class="card small">以下所有指令都在「管理員 PowerShell」裡執行（步驟 2 的 VS 發布除外）。先 <span class="path">cd</span> 到 repo：</div>
+<pre><code><span class="cmd">cd "D:\Projects\1. Personal\svc-updater-demo"</span></code></pre>
+
+<h2><span class="stepnum">1</span>步驟 1／4：預建安裝佈局（DevCli init）</h2>
+<p>這一步在<strong>安裝目錄</strong>裡生成骨架與便利貼。輸入：</p>
+<pre><code><span class="cmd">dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.0.0</span></code></pre>
+<p><strong>你應該看到：</strong></p>
+<pre><code>已建立安裝佈局：C:\MySvc（初版 v1.0.0）
+下一步：
+  1. VS 對 Launcher/Updater/MyService 按右鍵→發布（資料夾），或 dotnet publish（README §10.5）
+  2. DevCli install --dir C:\MySvc --service &lt;服務名&gt; [--zip &lt;更新來源檔路徑&gt;]</code></pre>
+<p><strong>打開檔案總管確認</strong> <span class="path">C:\MySvc</span> 裡出現：<span class="path">current.json</span>、<span class="path">versions\1.0.0\package.json</span>、<span class="path">logs\</span>、<span class="path">data\</span>。</p>
+<details><summary>出錯怎麼辦？</summary>
+<p><strong>「存取被拒」</strong>：你沒用系統管理員 PowerShell（一般權限不能在 C 槽根目錄建資料夾）。照 2.3 重開一個；或練習時改用 <span class="path">--dir D:\MySvc</span>。</p>
+<p><strong>「current.json 已存在——這目錄已初始化」</strong>：那個目錄之前建過。要重來就把整個目錄刪掉再跑；不想刪就換一個 <span class="path">--dir</span>。這是刻意的護欄，防止誤覆蓋正在跑的安裝。</p>
+</details>
+
+<h2><span class="stepnum">2</span>步驟 2／4：用 VS 發布三個專案</h2>
+<p>VS 的「發布」＝把編譯好的程式<strong>複製到指定資料夾</strong>。三個專案的發布目標都已寫在設定檔裡（<span class="path">Properties\PublishProfiles\FolderProfile.pubxml</span>），你完全不用手動選位置。</p>
+
+<h3>2a. 在哪裡按右鍵</h3>
+<div class="mock">
+  <div class="bar">Visual Studio · 方案總管（View → Solution Explorer）</div>
+  <div class="body">
+    <ul>
+      <li>▾ 方案 'svc-updater-demo'（4 個專案）</li>
+      <li>&nbsp;&nbsp;▾ src</li>
+      <li>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Launcher&nbsp;&nbsp;&nbsp;&nbsp;<span class="hl">← 對「Launcher」這行按右鍵</span></li>
+      <li>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;MyService</li>
+      <li>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Updater</li>
+      <li>&nbsp;&nbsp;▾ tools</li>
+      <li>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;DevCli&nbsp;&nbsp;<span class="muted small">（這個不發布，它是工具箱）</span></li>
+    </ul>
+  </div>
+</div>
+<div class="mock">
+  <div class="bar">右鍵選單（找「發布」那一項）</div>
+  <div class="body">
+    <ul>
+      <li>組建</li>
+      <li>清除</li>
+      <li class="hl">發布...(P)&nbsp;&nbsp;← 按這個</li>
+      <li>除錯</li>
+      <li>加入項目...</li>
+    </ul>
+  </div>
+</div>
+<div class="card small">找不到「發布」？確認你右鍵的是<strong>專案名稱本身</strong>（Launcher／MyService／Updater 那行字），不是方案節點、也不是資料夾節點。</div>
+
+<h3>2b. 發布對話方塊長什麼樣</h3>
+<div class="mock">
+  <div class="bar">發布 - 資料夾（對話方塊；各 VS 版本版面略有差異，找關鍵兩列＋按鈕即可）</div>
+  <div class="body">
+    <ul>
+      <li>設定檔：<span class="path">FolderProfile</span>（已內建，<strong>不要改</strong>；若下拉出現 FolderProfile1 之類帶數字複本，<strong>選 FolderProfile</strong>）</li>
+      <li>目的位置：<span class="path">C:\MySvc\</span>（已內建，<strong>不要改</strong>）</li>
+      <li style="margin-top:8px">右下角：<span class="btnfake">發 布</span>&nbsp;&nbsp;<span class="hl">← 直接按它</span></li>
+    </ul>
+  </div>
+</div>
+<p>按下去後等進度跑完（每個約 10～30 秒），底部狀態列出現「發布成功」或類似字樣即可。</p>
+
+<h3>2c. 三個專案依序發布（順序無所謂，三個都要發）</h3>
+<table>
+  <tr><th>專案（右鍵的對象）</th><th>發布到哪（已內建）</th><th>發布完確認存在</th></tr>
+  <tr><td class="path">Launcher</td><td class="path">C:\MySvc\</td><td class="path">C:\MySvc\Launcher.exe</td></tr>
+  <tr><td class="path">Updater</td><td class="path">C:\MySvc\Updater\</td><td class="path">C:\MySvc\Updater\Updater.exe</td></tr>
+  <tr><td class="path">MyService</td><td class="path">C:\MySvc\versions\1.0.0\</td><td class="path">C:\MySvc\versions\1.0.0\MyService.exe<br><span class="small muted">且 package.json 還在（設定已保證不刪）</span></td></tr>
+</table>
+
+<div class="card warn"><strong>兩個紀律（之後就會明白為什麼）：</strong>
+<ol style="margin:6px 0">
+<li>MyService 的發布目標寫死 <span class="path">1.0.0</span>，只用於<strong>第一次播種</strong>。之後改版一律走 <span class="path">DevCli publish</span>（步驟見 README §10.1）——用 VS 直接覆蓋版本目錄會繞過 SHA256 校驗、冪等保護、selfcheck、回滾整條安全管線。</li>
+<li>對話方塊裡的「目的位置」「設定檔」都<strong>不要改</strong>；改了就偏離了本指南驗證過的路徑。</li>
+</ol></div>
+
+<h2><span class="stepnum">3</span>步驟 3／4：註冊 Windows 服務＋更新器排程（DevCli install）</h2>
+<p>回到<strong>系統管理員 PowerShell</strong>（步驟 2.3 開的那個），輸入：</p>
+<pre><code><span class="cmd">dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip</span></code></pre>
+<div class="card small"><strong>--zip 是什麼？可以省略嗎？</strong>它是「更新來源」——一律是<strong>檔案</strong>（本機路徑或內網共用資料夾 UNC），<strong>沒有 URL 下載</strong>。例：<span class="path">\\fileserver\update\MyService-latest.zip</span>。發版時 <span class="path">DevCli publish --share</span> 會把新版 zip 覆蓋到這個固定檔名，各機排程每 15 分鐘重讀同一檔案——內容變了、指標自然會動。現在只是練習、還沒有共用資料夾？<strong>可以省略</strong>：<span class="path">... install --dir C:\MySvc --service DemoSvc</span>——服務照常註冊啟動，只是不建排程、以後手動更新。正式部署時再補。</div>
+<p><strong>你應該看到（逐行解釋）：</strong></p>
+<pre><code>[SC] CreateService SUCCESS          ← 服務註冊成功（sc create）
+...                                 ← 失敗自動重啟策略、60 秒逾時策略（sc failure / timeout）
+... processed ...                   ← 權限設定：服務帳戶可讀寫安裝目錄（icacls）
+Success: ...                        ← 更新器排程建立（排程任務；沒給 --zip 就沒這行）
+已安裝並啟動 DemoSvc；更新器排程已建立</code></pre>
+<p><strong>用眼睛確認（不用操作）：</strong>按 <kbd>Win</kbd>+<kbd>R</kbd> → 輸入 <span class="path">services.msc</span> → 按 Enter → 在清單裡找 <span class="path">DemoSvc</span>：狀態應為「<strong>正在執行</strong>」、啟動類型「<strong>自動</strong>」。</p>
+<details><summary>出錯怎麼辦？</summary>
+<p><strong>「外部指令回傳 1063」或類似</strong>：服務已經存在（之前裝過）。先 <span class="path">dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc</span> 卸載舊註冊，再重跑 install。</p>
+<p><strong>「--zip 更新來源檔案不存在」</strong>：路徑打錯或共用資料夾不能讀。這道護衛在註冊服務<strong>之前</strong>檢查，所以修正後直接重跑即可，不會留半套註冊。</p>
+<p><strong>「缺少 C:\MySvc\current.json」</strong>：步驟 1 沒做或 --dir 打不同。回頭核對步驟 1。</p>
+</details>
+
+<h2><span class="stepnum">4</span>步驟 4／4：確認它真的在跑</h2>
+<p>在管理員 PowerShell 依次輸入這三行（每行都有「應該看到」）：</p>
+<pre><code><span class="cmd">sc query DemoSvc</span>
+<span class="muted">應該看到：STATE  : 4 RUNNING   ← 服務在跑</span>
+
+<span class="cmd">tasklist | findstr MyService</span>
+<span class="muted">應該看到：MyService.exe  xxxxx Console ...  ← 廚師（子程序）真的被拉起來了</span>
+
+<span class="cmd">type C:\MySvc\current.json</span>
+<span class="muted">應該看到："version": "1.0.0"   ← 便利貼指向正確版本</span></code></pre>
+<p><strong>加分確認（要不要做都行）</strong>——手動跑一次「試機」，看新廚師能不能獨立上崗：</p>
+<pre><code><span class="cmd">C:\MySvc\versions\1.0.0\MyService.exe --selfcheck</span>
+<span class="muted">能正常結束（不報錯）＝這個版本本身是健康的。Updater 以後每次換版前也會自動做這件事。</span></code></pre>
+<p>到這邊，<strong>部署完成</strong>。此刻系統正在做的事：Launcher 常駐監聽兩條管道，等快遞員（Updater）或你的指令；MyService 1.0.0 在跑業務。</p>
+
+<h2>5. 以後要更新時（VS 從此退場）</h2>
+<div class="chips">
+  <span class="chip">改程式碼</span><span class="arrow">→</span>
+  <span class="chip">版號 +1</span><span class="arrow">→</span>
+  <span class="chip hot">DevCli publish --version 1.0.1 --share \\fileserver\update</span><span class="arrow">→</span>
+  <span class="chip">排程的 Updater 自動讀更新來源的 latest.zip</span><span class="arrow">→</span>
+  <span class="chip">驗 SHA256 → 試機 → 翻便利貼 → 熱換</span><span class="arrow">→</span>
+  <span class="chip ok">新版在跑，服務全程沒停</span>
+</div>
+<p class="small muted">VS 之後只在你「改程式碼、重新編譯驗證」時用到；所有部署動作都是 DevCli 一行指令。完整發版 Runbook 在 README §10.1，回滾在 §10.2。</p>
+
+<h2>6. 常見錯誤（FAQ）</h2>
+<details><summary>Q1：任何一步出現「存取被拒 / Access is denied」</summary><p>你不在系統管理員 PowerShell 裡。照 2.3 重開一個管理員視窗再跑同一步。練習時也可以把 <span class="path">--dir</span> 換成 <span class="path">D:\MySvc</span>（但步驟 3 註冊服務永遠需要管理員）。</p></details>
+<details><summary>Q2：init 說「已初始化」，可是我沒建過</summary><p>那個目錄裡已經有 <span class="path">current.json</span>（可能之前測試過）。想重來：刪掉整個目錄再跑；想保留：換 <span class="path">--dir</span>。這是護欄，不是 bug。</p></details>
+<details><summary>Q3：服務啟動後馬上停掉／一直重啟</summary><p>最常見原因：<strong>步驟 2 的 MyService 沒發布</strong>或發錯地方。檢查 <span class="path">C:\MySvc\versions\1.0.0\MyService.exe</span> 是否存在；再手動跑 <span class="path">--selfcheck</span> 看它報什麼錯（缺 .NET Runtime 也會這樣）。</p></details>
+<details><summary>Q4：右鍵選單裡沒有「發布」</summary><p>你右鍵的對象不對：要右鍵<strong>專案名稱</strong>（src 底下的 Launcher／MyService／Updater），不是方案節點。若整個方案沒載入，重新開啟 slnx。</p></details>
+<details><summary>Q5：發布下拉出現「FolderProfile1」之類的複本？</summary><p>那是 VS 自動產生的預設 profile（目標指向 <span class="path">bin\</span>，<strong>不是</strong>安裝目錄）。<strong>選 FolderProfile</strong>（不帶數字的那個）。本 repo 的 profile 已對齊 VS 完整 schema，正常情況不會再產生複本；真的又出現就刪掉它。</p></details>
+<details><summary>Q6：執行時噴一片 red text：Could not load / no compatible runtime</summary><p>目標機器缺 .NET 10 Runtime。照 2.1 安裝，或改用 self-contained 發布（把 Runtime 一起包進去，檔案變大但免安裝）。</p></details>
+<details><summary>Q7：我明明發了新版，為什麼跑的是舊版</summary><p>先 <span class="path">type C:\MySvc\current.json</span> 看便利貼指向誰。指標沒翻＝更新流程沒走完（Updater 沒跑或失敗）；指標對了但程序沒換＝重啟服務（<span class="path">sc stop DemoSvc</span> 再 <span class="path">sc start DemoSvc</span>，Launcher 會照新指標拉人）。</p></details>
+<details><summary>Q8：更新檔可以放在網站讓人下載嗎（--url）？</summary><p>不——本設計更新來源<strong>一律檔案形式</strong>：本機路徑或內網共用資料夾（UNC）。Updater 直接讀檔，沒有 URL 下載（給 http 網址會被明確拒絕）。要跨機散布：把 <span class="path">MyService-latest.zip</span> 放共用資料夾，各機排程任務讀同一檔；<span class="path">DevCli publish --share</span> 負責把新版覆蓋推送過去。</p></details>
+
+<h2>7. 小辭典（看到這些詞不用怕）</h2>
+<dl class="kv">
+  <dt>SCM／服務控制器</dt><dd>Windows 裡管服務的總機制（services.msc 就是它的臉）。它只負責「把 Launcher.exe 拉起來」，不知道版本這件事。</dd>
+  <dt>發布（Publish）／發布 profile</dt><dd>VS 的「編譯＋複製到指定資料夾」動作；profile 是把目標資料夾等設定存好的小檔案，本範例已內建，所以下次直接按右鍵→發布即可。</dd>
+  <dt>指標（current.json）</dt><dd>「現在跑哪個版本」的唯一事實來源。所有人圍繞它行動：Updater 改它、Launcher 信它、rollback 回切它。</dd>
+  <dt>原子翻轉</dt><dd>改指標時先寫暫存檔一次置換（File.Replace），保證任何人任何時刻讀到的都是完整內容，不會讀到「改一半」的檔案。</dd>
+  <dt>冪等（idempotent）</dt><dd>同一件事重複做不會出事：Updater 發現「目標版＝正在跑的版」就直接略過，所以排程可以無腦每 15 分鐘輪詢。</dd>
+  <dt>SHA256</dt><dd>檔案的指紋。更新前先對指紋，確定 zip 過程沒被篡改、沒損壞。</dd>
+  <dt>drain（優雅收尾）</dt><dd>換廚師前，舊廚師把手上的菜做完再走（Worker 處理完在途工作才退出），不吞請求。</dd>
+  <dt>selfcheck（試機）</dt><dd>新版本先單獨啟動確認能活起來，才允許指標切過去；試機失敗＝正式版毫髮無傷。</dd>
+</dl>
+
+<p class="small muted" style="margin-top:28px">深入細節：README §2（安裝佈局）、§4（一次更新的完整時間軸）、§7（既有服務怎麼接進來）、§10（快速命令與發版 Runbook）。本指南為圖解版，已收錄於 repo（docs/vs-deploy-guide.html），與 README 同步維護。</p>
+
+</div>
+</body>
+</html>

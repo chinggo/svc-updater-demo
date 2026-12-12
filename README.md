@@ -321,6 +321,8 @@ dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
 
 ### 10.5 VS 圖形介面初次部署（第一台機器）
 
+> 新手圖文版指南（含每個步驟的圖示與常見錯誤排除）：[`docs/vs-deploy-guide.html`](docs/vs-deploy-guide.html)
+
 VS 的「發布」本質是「編譯＋複製到資料夾」；這套系統的部署＝**佈局安裝目錄＋註冊服務**，VS 只負責複製那一段。三個專案已內建發布 profile（`Properties\PublishProfiles\FolderProfile.pubxml`），目標資料夾已設定好，按右鍵→發布→直接按發布即可：
 
 ```powershell
