@@ -233,7 +233,10 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 # 建置
 dotnet build svc-updater-demo.slnx -c Release
 
-# 一次性安裝（系統管理員；需先完成 §2 安裝佈局）
+# 初次部署：預建安裝佈局（目錄＋current.json＋初版 package.json；VS 發布步驟見 §10.5）
+dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.0.0
+
+# 一次性安裝（系統管理員；先 init、再用 VS/dotnet publish 放入各元件）
 dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --url https://update.example.com/MyService-latest.zip
 
 # 發版打包（開發機；--share 可順帶推送更新來源）
@@ -311,6 +314,35 @@ dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
 1. Staging 一台（手動推＋--sha256）→ 觀察至少一個業務週期
 2. 正式機分批：先 1 台非關鍵 → 全量；排程模式天然分批（各機輪詢時點不同）
 3. 每批之間看 Launcher 日誌與業務指標；有異狀就該批停推＋回滾
+
+### 10.5 VS 圖形介面初次部署（第一台機器）
+
+VS 的「發布」本質是「編譯＋複製到資料夾」；這套系統的部署＝**佈局安裝目錄＋註冊服務**，VS 只負責複製那一段。三個專案已內建發布 profile（`Properties\PublishProfiles\FolderProfile.pubxml`），目標資料夾已設定好，按右鍵→發布→直接按發布即可：
+
+```powershell
+# 0. 前置：目標機器裝好 .NET 10 runtime（或改 self-contained 發布）
+# 1. 預建安裝佈局（目錄＋current.json＋初版 package.json）
+dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.0.0
+```
+
+2. VS 開啟 `svc-updater-demo.slnx`，工具列切到 **Release**，對三個專案按右鍵 → **發布...** → 選**資料夾**，直接按發布（profile 已內建目標）：
+
+| 專案 | 發布目標（profile 已設定） | 備註 |
+|---|---|---|
+| Launcher | `C:\MySvc\` | SCM 註冊對象，之後幾乎不更新 |
+| Updater | `C:\MySvc\Updater\` | 不進 versions\——避免被 PruneOldVersions 掃除 |
+| MyService | `C:\MySvc\versions\1.0.0\` | DeleteExistingFiles=False，保住 init 預建的 package.json |
+
+3. 註冊服務＋建更新器排程（系統管理員 PowerShell）：
+
+```powershell
+dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --url https://update.example.com/MyService-latest.zip
+```
+
+注意：
+- MyService 的 profile 目標寫死 `1.0.0`，只用於**初次播種**；之後改版一律走 §10.1（DevCli publish → zip → Updater 自動熱換），不要用 VS 直接覆蓋版本目錄——那繞過了 SHA256/冪等/selfcheck/回滾整條管線。
+- VS 只在「初次部署」與「改程式碼」時用；服務註冊（sc create/schtasks）VS 做不了，交給 DevCli install。
+- 套用到既有服務同理：Launcher/Updater 直接用本 repo 的，把 MyService 槽位換成你們的服務 exe（先加 §7 的 STOP 管道與 `--selfcheck`）。
 
 ## 11. 與 Chrome 機制的對照
 
