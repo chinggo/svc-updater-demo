@@ -3,7 +3,7 @@
 //   DevCli init     --dir C:\MySvc --version 1.0.0
 //   DevCli pack     --version 1.0.3 [--out out]
 //   DevCli publish  --version 1.0.3 [--share \\nas\update]
-//   DevCli install  [--dir C:\MySvc] [--service DemoSvc] [--url https://...] [--sha256 <hex>] [--interval 15]
+//   DevCli install  [--dir C:\MySvc] [--service DemoSvc] [--zip \\fileserver\update\MyService-latest.zip] [--sha256 <hex>] [--interval 15]
 //   DevCli rollback [--dir C:\MySvc] [--service DemoSvc] [--target 1.0.2]
 //   DevCli uninstall [--service DemoSvc]
 using System.Diagnostics;
@@ -105,13 +105,18 @@ static int Install(Dictionary<string, string> o)
 {
     string dir = Opt(o, "dir") ?? @"C:\MySvc";
     string svc = Opt(o, "service") ?? "DemoSvc";
-    var url = Opt(o, "url");
+    var zip = Opt(o, "zip");
     var sha = Opt(o, "sha256");
     int interval = int.TryParse(Opt(o, "interval"), out var n) && n > 0 ? n : 15;
 
     if (!File.Exists(Path.Combine(dir, "current.json")))
     {
-        Console.Error.WriteLine($"缺少 {dir}\\current.json，請先完成安裝佈局（見 README §2）");
+        Console.Error.WriteLine($"缺少 {dir}\\current.json，請先執行 DevCli init（見 README §10）");
+        return 1;
+    }
+    if (!string.IsNullOrEmpty(zip) && !File.Exists(zip))
+    {
+        Console.Error.WriteLine($"--zip 更新來源檔案不存在（UNC 路徑請確認分享可讀）：{zip}");
         return 1;
     }
 
@@ -126,17 +131,17 @@ static int Install(Dictionary<string, string> o)
     Check(Run("sc.exe", $"timeout {svc} servicespipe= 60000"));
     Check(Run("icacls", $"\"{dir}\" /grant \"NT SERVICE\\{svc}\":(OI)(CI)M /T"));
 
-    if (!string.IsNullOrEmpty(url))
+    if (!string.IsNullOrEmpty(zip))
     {
         string updater = Path.Combine(dir, "Updater", "Updater.exe");
-        string taskCmd = $"\"{updater}\" --url {url} --root \"{dir}\""
+        string taskCmd = $"\"{updater}\" \"{zip}\" --root \"{dir}\""
             + (sha is null ? "" : $" --sha256 {sha}");
         Check(Run("schtasks",
             $"/create /f /tn {svc}.Updater /tr \"{taskCmd.Replace("\"", "\\\"")}\" /sc minute /mo {interval} /ru SYSTEM"));
     }
 
     Check(Run("sc.exe", $"start {svc}"));
-    Console.WriteLine($"已安裝並啟動 {svc}；更新器排程{(url is null ? "未建立（未提供 --url）" : "已建立")}");
+    Console.WriteLine($"已安裝並啟動 {svc}；更新器排程{(zip is null ? "未建立（未提供 --zip）" : "已建立")}");
     return 0;
 }
 
@@ -194,7 +199,7 @@ static int Usage()
         "  DevCli init     --dir C:\\MySvc --version 1.0.0\n" +
         "  DevCli pack     --version 1.0.3 [--out out]\n" +
         "  DevCli publish  --version 1.0.3 [--share \\\\nas\\update]\n" +
-        "  DevCli install  [--dir C:\\MySvc] [--service DemoSvc] [--url https://...] [--sha256 <hex>] [--interval 15]\n" +
+        "  DevCli install  [--dir C:\\MySvc] [--service DemoSvc] [--zip \\\\fileserver\\update\\MyService-latest.zip] [--sha256 <hex>] [--interval 15]\n" +
         "  DevCli rollback [--dir C:\\MySvc] [--service DemoSvc] [--target 1.0.2]\n" +
         "  DevCli uninstall [--service DemoSvc]");
     return 2;
@@ -232,7 +237,7 @@ static int Init(Dictionary<string, string> o)
     Console.WriteLine($"已建立安裝佈局：{dir}（初版 v{version}）");
     Console.WriteLine("下一步：");
     Console.WriteLine("  1. VS 對 Launcher/Updater/MyService 按右鍵→發布（資料夾），或 dotnet publish（README §10.5）");
-    Console.WriteLine($"  2. DevCli install --dir {dir} --service <服務名> [--url <更新來源>]");
+    Console.WriteLine($"  2. DevCli install --dir {dir} --service <服務名> [--zip <更新來源檔路徑>]");
     return 0;
 }
 

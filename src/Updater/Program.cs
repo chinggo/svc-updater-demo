@@ -1,6 +1,6 @@
 // Chrome 式更新器（執行檔放在 versions\ 外面，本身不隨版更新）
 // 流程：取得套件 → 解壓 staging → 驗證 → 更名就位 → selfcheck → 原子翻指標 → 通知 Launcher 重生
-// 用法：Updater.exe <package.zip> | --url <zipUrl> [--root C:\MySvc] [--sha256 <hex>] [--no-restart]
+// 用法：Updater.exe <package.zip>（本機或 UNC 檔案路徑）[--root C:\MySvc] [--sha256 <hex>] [--no-restart]
 using System.IO.Compression;
 using System.IO.Pipes;
 using System.Security.Cryptography;
@@ -12,8 +12,18 @@ var versionsDir = Path.Combine(root, "versions");
 Directory.CreateDirectory(versionsDir);
 var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-// 1) 取得套件（本機路徑或下載；ParseArgs 以空字串表「未提供」）
-var zip = string.IsNullOrEmpty(opt.Url) ? opt.Zip : await DownloadAsync(opt.Url);
+// 1) 取得套件（一律檔案形式：本機路徑或 UNC 路徑；ParseArgs 以空字串表「未提供」）
+var zip = opt.Zip;
+if (zip.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+{
+    Console.Error.WriteLine(@"更新來源一律為檔案形式：請給本機或 UNC 路徑（如 \\nas\update\MyService-1.0.1.zip），不提供 URL 下載");
+    return 1;
+}
+if (!File.Exists(zip))
+{
+    Console.Error.WriteLine($"套件檔案不存在：{zip}");
+    return 1;
+}
 Console.WriteLine($"套件：{zip}");
 
 // 2) 驗證來源雜湊（若有提供）—— 解壓前做，避免處理髒檔
@@ -127,15 +137,6 @@ return 0;
 
 // ───────── 小工具 ─────────
 
-static async Task<string> DownloadAsync(string url)
-{
-    var tmp = Path.Combine(Path.GetTempPath(), $"svc-update-{Guid.NewGuid():N}.zip");
-    using var http = new HttpClient();
-    using var fs = File.Create(tmp);
-    await (await http.GetStreamAsync(url)).CopyToAsync(fs);
-    return tmp;
-}
-
 static async Task<bool> SelfCheckAsync(string targetDir, string entryExe, string version)
 {
     var psi = new System.Diagnostics.ProcessStartInfo(
@@ -188,7 +189,7 @@ static void PruneOldVersions(string versionsDir, int keep)
 
 static Options ParseArgs(string[] a)
 {
-    string root = AppContext.BaseDirectory, zip = "", url = "", sha = "";
+    string root = AppContext.BaseDirectory, zip = "", sha = "";
     bool noRestart = false;
     for (int i = 0; i < a.Length; i++)
     {
@@ -196,23 +197,26 @@ static Options ParseArgs(string[] a)
         {
             case "--root": root = a[++i]; break;
             case "--zip": zip = a[++i]; break;
-            case "--url": url = a[++i]; break;
             case "--sha256": sha = a[++i]; break;
             case "--no-restart": noRestart = true; break;
+            case "--url":
+                Console.Error.WriteLine("本版本不提供 URL 下載：更新來源一律為檔案形式（請給本機或 UNC 路徑）");
+                Environment.Exit(2);
+                break;
             default:
                 if (string.IsNullOrEmpty(zip)) zip = a[i];
                 break;
         }
     }
-    if (string.IsNullOrEmpty(zip) && string.IsNullOrEmpty(url))
+    if (string.IsNullOrEmpty(zip))
     {
         Console.Error.WriteLine(
-            @"用法：Updater.exe <package.zip> | --url <zipUrl> [--root C:\MySvc] [--sha256 <hex>] [--no-restart]");
+            @"用法：Updater.exe <package.zip>（本機或 UNC 檔案路徑）[--root C:\MySvc] [--sha256 <hex>] [--no-restart]");
         Environment.Exit(2);
     }
-    return new Options(root, zip, url, sha, noRestart);
+    return new Options(root, zip, sha, noRestart);
 }
 
-internal sealed record Options(string Root, string Zip, string Url, string Sha256, bool NoRestart);
+internal sealed record Options(string Root, string Zip, string Sha256, bool NoRestart);
 internal sealed record PackageManifest(string Version, string Entry);
 internal sealed record VersionState(string Version, string? PreviousVersion, DateTimeOffset UpdatedAt);
