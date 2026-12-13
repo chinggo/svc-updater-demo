@@ -229,29 +229,45 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 
 ## 10. 快速命令
 
+> **兩類機器、兩類命令。** **建置機**有 SDK 與原始碼，負責建置、發版打包、與產出 `DevCli.exe`；
+> **主機（正式機）**只裝 .NET Runtime，一切用**發布出來的 exe**作業（`Launcher.exe`／`Updater.exe`／`MyService.exe`／`DevCli.exe`）。
+> 正式主機不裝 SDK，所以不會執行 `dotnet run`／`dotnet build`——真實部署本來就是這樣。
+
+### 建置機（有 SDK＋原始碼）
+
 ```powershell
 # 建置
 dotnet build svc-updater-demo.slnx -c Release
 
-# 初次部署：預建安裝佈局（目錄＋current.json＋初版 package.json；VS 發布步驟見 §10.5）
-dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.0.0
-
-# 一次性安裝（系統管理員；先 init、再用 VS/dotnet publish 放入各元件）
-dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
-
-# 發版打包（開發機；--share 可順帶推送更新來源）
+# 發版打包（出含版號的 zip＋SHA256；--share 可順帶推送更新來源）
 dotnet run --project tools/DevCli -c Release -- pack --version 1.0.1
+
+# 發布 DevCli.exe 給主機作業用（整個輸出目錄複製到主機或工具共用目錄）
+dotnet publish tools/DevCli -c Release -o publish\DevCli
+```
+
+### 主機／正式機（只有 .NET Runtime，全用發布 exe）
+
+```powershell
+# 初次部署：預建安裝佈局（目錄＋current.json＋初版 package.json；VS 發布步驟見 §10.5）
+DevCli.exe init --dir C:\MySvc --version 1.0.0
+
+# 一次性安裝（系統管理員；先 init、再用 VS/發布放入各元件）
+DevCli.exe install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
 
 # 手動更新一台機器
 C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
-
 # 只看效果不重啟：--no-restart（指標先翻，下次服務啟動生效）
+
 # 回滾（預設回 previousVersion，或 --target 指定）
-dotnet run --project tools/DevCli -c Release -- rollback --dir C:\MySvc --service DemoSvc
+DevCli.exe rollback --dir C:\MySvc --service DemoSvc
 
 # 卸載
-dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
+DevCli.exe uninstall --service DemoSvc
 ```
+
+> `DevCli.exe` 來自建置機的 `dotnet publish tools/DevCli` 輸出（框架相依——主機只要 .NET 10 Runtime
+> 就能跑，跟其他元件一樣）；把整個 `publish\DevCli\` 目錄放到主機（例如 `C:\Tools\DevCli\`），從中呼叫即可。
 
 除錯視角：
 - 誰在跑？`type C:\MySvc\current.json` ＋ `tasklist | findstr MyService`
@@ -326,9 +342,9 @@ dotnet run --project tools/DevCli -c Release -- uninstall --service DemoSvc
 VS 的「發布」本質是「編譯＋複製到資料夾」；這套系統的部署＝**佈局安裝目錄＋註冊服務**，VS 只負責複製那一段。三個專案已內建發布 profile（`Properties\PublishProfiles\FolderProfile.pubxml`），目標資料夾已設定好，按右鍵→發布→直接按發布即可：
 
 ```powershell
-# 0. 前置：目標機器裝好 .NET 10 runtime（或改 self-contained 發布）
+# 0. 前置：目標機器裝好 .NET 10 Runtime（或改 self-contained 發布）；DevCli.exe 已備好（建置機發布，見 §10）
 # 1. 預建安裝佈局（目錄＋current.json＋初版 package.json）
-dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.0.0
+DevCli.exe init --dir C:\MySvc --version 1.0.0
 ```
 
 2. VS 開啟 `svc-updater-demo.slnx`，工具列切到 **Release**，對三個專案按右鍵 → **發布...** → 選**資料夾**，直接按發布（profile 已內建目標）：
@@ -342,7 +358,7 @@ dotnet run --project tools/DevCli -c Release -- init --dir C:\MySvc --version 1.
 3. 註冊服務＋建更新器排程（系統管理員 PowerShell）：
 
 ```powershell
-dotnet run --project tools/DevCli -c Release -- install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
+DevCli.exe install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
 ```
 
 注意：
