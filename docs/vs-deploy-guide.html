@@ -98,6 +98,7 @@
 <pre><code>C:\MySvc\                          ← 安裝根目錄（「店」）
 ├─ Launcher.exe                    ← 店長（Windows 服務指向他）
 ├─ appsettings.json                ← 店長設定（"Launcher" 區段）＋機器配置（跨版本存活）
+├─ scripts\                        ← 服務管理腳本（register/start/stop/unregister-service.ps1）
 ├─ current.json                    ← 便利貼（現在跑哪個版本）
 ├─ Updater\
 │   └─ Updater.exe                 ← 快遞員（不進 versions，避免被大掃除清掉）
@@ -208,7 +209,7 @@
 <h3>2c. 三個專案依序發布（順序無所謂，三個都要發）</h3>
 <table>
   <tr><th>專案（右鍵的對象）</th><th>發布到哪（已內建）</th><th>發布完確認存在</th></tr>
-  <tr><td class="path">Launcher</td><td class="path">C:\MySvc\</td><td class="path">C:\MySvc\Launcher.exe<br><span class="small muted">以及 C:\MySvc\appsettings.json（可設定 ServiceName / EntryExe）</span></td></tr>
+  <tr><td class="path">Launcher</td><td class="path">C:\MySvc\</td><td class="path">C:\MySvc\Launcher.exe<br><span class="small muted">以及 appsettings.json（ServiceName / EntryExe / AutoReload）與 scripts\*.ps1</span></td></tr>
   <tr><td class="path">Updater</td><td class="path">C:\MySvc\Updater\</td><td class="path">C:\MySvc\Updater\Updater.exe</td></tr>
   <tr><td class="path">MyService</td><td class="path">C:\MySvc\versions\1.0.0\</td><td class="path">C:\MySvc\versions\1.0.0\MyService.exe<br><span class="small muted">且 package.json 還在（設定已保證不刪）</span></td></tr>
 </table>
@@ -238,6 +239,10 @@ Success: ...                        ← 更新器排程建立（排程任務；�
 <p><strong>「--zip 更新來源檔案不存在」</strong>：路徑打錯或共用資料夾不能讀。這道護衛在註冊服務<strong>之前</strong>檢查，所以修正後直接重跑即可，不會留半套註冊。</p>
 <p><strong>「缺少 C:\MySvc\current.json」</strong>：步驟 1 沒做或 --dir 打不同。回頭核對步驟 1。</p>
 </details>
+
+<div class="card small"><strong>不想用 DevCli 也能直接用隨附的 PowerShell 腳本管理服務：</strong><br>
+Launcher 發布時會自動在 <span class="path">C:\MySvc\scripts\</span> 附上四支腳本（系統管理員 PowerShell 執行，自動讀取 <span class="path">appsettings.json</span> 的 <span class="path">ServiceName</span>）：
+<span class="path">register-service.ps1</span>（註冊）、<span class="path">start-service.ps1</span>（啟動）、<span class="path">stop-service.ps1</span>（停止）、<span class="path">unregister-service.ps1</span>（刪除服務）。</div>
 
 <h2><span class="stepnum">4</span>步驟 4／4：確認它真的在跑</h2>
 <p>在管理員 PowerShell 依次輸入這三行（每行都有「應該看到」）：</p>

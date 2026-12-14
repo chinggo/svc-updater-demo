@@ -31,6 +31,7 @@ C:\MySvc\                         ← 根目錄＝機器狀態（跨版本存活
 ├── Launcher.exe                  ← SCM 註冊對象；之後所有更新都不用再碰 SCM
 ├── current.json                  ← 版本指標（唯一事實來源，原子翻轉）
 ├── appsettings.json              ← ★ 機器配置＋Launcher 設定（"Launcher" 區段；跨版本存活）
+├── scripts\                      ← 隨 Launcher 發布附帶的服務管理腳本（註冊/啟動/停止/刪除）
 ├── logs\                         ← 日誌（NLog/Serilog target 指這裡，見 §2.1）
 ├── data\                         ← SQLite/佇列檔/快取等運行資料
 ├── Updater\
@@ -296,6 +297,16 @@ DevCli.exe rollback --dir C:\MySvc --service DemoSvc
 
 # 卸載
 DevCli.exe uninstall --service DemoSvc
+```
+
+若不想在主機額外放 `DevCli.exe`，也可直接使用隨 `Launcher` 一起發布在 `<安裝根目錄>\scripts\` 的 PowerShell 腳本（以系統管理員身分執行；會自動讀取旁邊 `appsettings.json` 的 `Launcher:ServiceName`，亦可加 `-ServiceName <名稱>` 覆寫）：
+
+```powershell
+# 在安裝根目錄（如 C:\MySvc）執行：
+.\scripts\register-service.ps1    # 註冊服務＋失敗自動重啟＋60s 逾時＋目錄權限
+.\scripts\start-service.ps1       # 啟動服務（失敗時自動印出 logs\launcher-error.log）
+.\scripts\stop-service.ps1        # 優雅停止服務
+.\scripts\unregister-service.ps1  # 停止並移除服務註冊（不刪檔案）
 ```
 
 > `DevCli.exe` 來自建置機的 `dotnet publish tools/DevCli` 輸出（框架相依——主機只要 .NET 10 Runtime
