@@ -4,12 +4,15 @@
 //   DevCli pack     --version 1.0.3 [--out out]
 //   DevCli publish  --version 1.0.3 [--share \\nas\update]
 //   DevCli install  [--dir C:\MySvc] [--service DemoSvc] [--zip \\fileserver\update\MyService-latest.zip] [--sha256 <hex>] [--interval 15]
+//   DevCli schedule [--dir C:\MySvc] --version 1.0.2 --at "2026-12-20 00:00"  (或 --cancel 取消預約)
 //   DevCli rollback [--dir C:\MySvc] [--service DemoSvc] [--target 1.0.2]
 //   DevCli uninstall [--service DemoSvc]
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 var cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "";
 var opt = ParseFlags(args.Skip(1).ToArray());
@@ -22,6 +25,7 @@ try
         "pack" => Pack(opt),
         "publish" => Publish(opt),
         "install" => Install(opt),
+        "schedule" => Schedule(opt),
         "rollback" => Rollback(opt),
         "uninstall" => Uninstall(opt),
         _ => Usage(),
@@ -114,6 +118,36 @@ static int Install(Dictionary<string, string> o)
         Console.Error.WriteLine($"缺少 {dir}\\current.json，請先執行 DevCli init（見 README §10）");
         return 1;
     }
+
+    // 防呆：核對 appsettings.json 裡的 Launcher:ServiceName 與 --service 是否一致，避免註冊後名稱對不上或撞管道
+    var appSettingsPath = Path.Combine(dir, "appsettings.json");
+    if (File.Exists(appSettingsPath))
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(appSettingsPath));
+            if (doc.RootElement.TryGetProperty("Launcher", out var launcherSec)
+                && launcherSec.TryGetProperty("ServiceName", out var svcProp)
+                && svcProp.ValueKind == JsonValueKind.String)
+            {
+                var configuredSvc = svcProp.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(configuredSvc)
+                    && !string.Equals(configuredSvc, svc, StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine(
+                        $"服務名稱不一致：{appSettingsPath} 的 Launcher:ServiceName 為「{configuredSvc}」，" +
+                        $"但 install 的 --service 為「{svc}」。請統一兩邊名稱後再執行 install。");
+                    return 1;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"讀取 {appSettingsPath} 失敗（JSON 格式可能有誤）：{ex.Message}");
+            return 1;
+        }
+    }
+
     if (!string.IsNullOrEmpty(zip) && !File.Exists(zip))
     {
         Console.Error.WriteLine($"--zip 更新來源檔案不存在（UNC 路徑請確認分享可讀）：{zip}");
@@ -143,6 +177,113 @@ static int Install(Dictionary<string, string> o)
     Check(Run("sc.exe", $"start {svc}"));
     Console.WriteLine($"已安裝並啟動 {svc}；更新器排程{(zip is null ? "未建立（未提供 --zip）" : "已建立")}");
     return 0;
+}
+
+/// <summary>預約版本生效時間：寫入 current.json 的 nextVersion 與 effectiveAt（或 --cancel 取消）。</summary>
+static int Schedule(Dictionary<string, string> o)
+{
+    string dir = Opt(o, "dir") ?? @"C:\MySvc";
+    string currentFile = Path.Combine(dir, "current.json");
+    if (!File.Exists(currentFile))
+    {
+        Console.Error.WriteLine($"找不到 {currentFile}，請確認 --dir 是否正確或先執行 DevCli init");
+        return 1;
+    }
+
+    var cur = JsonSerializer.Deserialize<VersionState>(File.ReadAllText(currentFile), Json.Web);
+    if (cur is null || string.IsNullOrWhiteSpace(cur.Version))
+    {
+        Console.Error.WriteLine($"無法解析 {currentFile}");
+        return 1;
+    }
+
+    if (o.ContainsKey("cancel"))
+    {
+        var cleared = cur with { NextVersion = null, EffectiveAt = null, UpdatedAt = DateTimeOffset.Now };
+        WriteCurrentAtomic(currentFile, cleared);
+        Console.WriteLine($"已取消排程（現行維持 v{cur.Version}）");
+        return 0;
+    }
+
+    var version = Opt(o, "version");
+    var atRaw = Opt(o, "at");
+    if (string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(atRaw))
+    {
+        Console.Error.WriteLine("schedule 需要 --version 與 --at（或使用 --cancel 取消排程）");
+        Console.Error.WriteLine("範例：DevCli schedule --dir C:\\MySvc --version 1.0.2 --at \"2026-12-20 00:00\"");
+        return 2;
+    }
+
+    if (!DateTimeOffset.TryParse(atRaw.Trim(), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeLocal | DateTimeStyles.AllowWhiteSpaces, out var effectiveAt))
+    {
+        Console.Error.WriteLine($"--at 日期時間格式無效：「{atRaw}」（範例：\"2026-12-20\" 或 \"2026-12-20 03:00\"）");
+        return 2;
+    }
+
+    if (string.Equals(version, cur.Version, StringComparison.OrdinalIgnoreCase))
+    {
+        Console.Error.WriteLine($"目標 v{version} 已是目前現行版本，無需排程");
+        return 1;
+    }
+
+    // 防呆：確認目標版本與主程式已就位於 versions\<version>\
+    string entryExe = ReadConfiguredEntryExe(dir);
+    string targetDir = Path.Combine(dir, "versions", version);
+    string targetExe = Path.Combine(targetDir, entryExe);
+    if (!Directory.Exists(targetDir))
+    {
+        Console.Error.WriteLine($"找不到版本目錄：{targetDir}（請先把新版檔案放進 versions\\{version}\\ 再預約）");
+        return 1;
+    }
+    if (!File.Exists(targetExe))
+    {
+        Console.Error.WriteLine($"找不到主程式：{targetExe}（請確認新版檔案完整或檢查 appsettings.json 的 Launcher:EntryExe）");
+        return 1;
+    }
+
+    var scheduled = cur with
+    {
+        NextVersion = version,
+        EffectiveAt = effectiveAt.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture),
+        UpdatedAt = DateTimeOffset.Now,
+    };
+    WriteCurrentAtomic(currentFile, scheduled);
+
+    Console.WriteLine($"已預約熱切換：現行 v{cur.Version} → 將於 {effectiveAt:yyyy-MM-dd HH:mm:ss zzz} 自動切換為 v{version}");
+    if (effectiveAt <= DateTimeOffset.Now)
+        Console.WriteLine("提示：指定時間已到期，運行中的 Launcher 將於數秒內自動偵測並切換");
+    return 0;
+}
+
+static void WriteCurrentAtomic(string currentFile, VersionState state)
+{
+    var tmp = currentFile + ".tmp";
+    File.WriteAllText(tmp, JsonSerializer.Serialize(state, Json.Indented));
+    if (File.Exists(currentFile)) File.Replace(tmp, currentFile, null);
+    else File.Move(tmp, currentFile);
+}
+
+static string ReadConfiguredEntryExe(string dir)
+{
+    var appSettingsPath = Path.Combine(dir, "appsettings.json");
+    if (File.Exists(appSettingsPath))
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(appSettingsPath));
+            if (doc.RootElement.TryGetProperty("Launcher", out var launcherSec)
+                && launcherSec.TryGetProperty("EntryExe", out var exeProp)
+                && exeProp.ValueKind == JsonValueKind.String)
+            {
+                var raw = exeProp.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(raw))
+                    return raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? raw : raw + ".exe";
+            }
+        }
+        catch { /* 交由預設值處理 */ }
+    }
+    return "MyService.exe";
 }
 
 /// <summary>手動回滾：指標切回舊版＋重啟服務（自動回滾是 Launcher 的連錯策略，README §6）。</summary>
@@ -200,6 +341,7 @@ static int Usage()
         "  DevCli pack     --version 1.0.3 [--out out]\n" +
         "  DevCli publish  --version 1.0.3 [--share \\\\nas\\update]\n" +
         "  DevCli install  [--dir C:\\MySvc] [--service DemoSvc] [--zip \\\\fileserver\\update\\MyService-latest.zip] [--sha256 <hex>] [--interval 15]\n" +
+        "  DevCli schedule [--dir C:\\MySvc] --version 1.0.2 --at \"2026-12-20 00:00\"  (或 --cancel)\n" +
         "  DevCli rollback [--dir C:\\MySvc] [--service DemoSvc] [--target 1.0.2]\n" +
         "  DevCli uninstall [--service DemoSvc]");
     return 2;
@@ -297,4 +439,9 @@ file static class Json
 }
 
 internal sealed record PackageManifest(string Version, string Entry);
-internal sealed record VersionState(string Version, string? PreviousVersion, DateTimeOffset UpdatedAt);
+internal sealed record VersionState(
+    string Version,
+    string? PreviousVersion,
+    DateTimeOffset UpdatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NextVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EffectiveAt = null);

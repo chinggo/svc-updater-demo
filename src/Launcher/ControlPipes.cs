@@ -10,13 +10,17 @@ namespace ServiceUpdateDemo.Launcher;
 /// </summary>
 public sealed class ChildControlPipe
 {
-    public const string PipeName = "DemoSvc.child";
+    public string PipeName { get; }
 
     private readonly ILogger _log;
     private StreamWriter? _writer;
     private TaskCompletionSource? _broken;
 
-    public ChildControlPipe(ILogger log) => _log = log;
+    public ChildControlPipe(string pipeName, ILogger log)
+    {
+        PipeName = pipeName;
+        _log = log;
+    }
 
     public void StartLoop(CancellationToken ct) => _ = Task.Run(() => LoopAsync(ct));
 
@@ -69,12 +73,16 @@ public sealed class ChildControlPipe
 /// </summary>
 public sealed class UpdaterCommandPipe
 {
-    public const string PipeName = "DemoSvc.ctl";
+    public string PipeName { get; }
 
     private readonly ILogger _log;
     public event Action<string>? LineReceived;
 
-    public UpdaterCommandPipe(ILogger log) => _log = log;
+    public UpdaterCommandPipe(string pipeName, ILogger log)
+    {
+        PipeName = pipeName;
+        _log = log;
+    }
 
     public async Task RunAsync(CancellationToken ct)
     {

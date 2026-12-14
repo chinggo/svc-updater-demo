@@ -30,7 +30,7 @@ SCM ──只管──▶ Launcher.exe（固定路徑，幾乎永不更新）
 C:\MySvc\                         ← 根目錄＝機器狀態（跨版本存活，更新永不碰）
 ├── Launcher.exe                  ← SCM 註冊對象；之後所有更新都不用再碰 SCM
 ├── current.json                  ← 版本指標（唯一事實來源，原子翻轉）
-├── appsettings.json              ← ★ 機器配置（載入順序在後，覆蓋版本內建預設）
+├── appsettings.json              ← ★ 機器配置＋Launcher 設定（"Launcher" 區段；跨版本存活）
 ├── logs\                         ← 日誌（NLog/Serilog target 指這裡，見 §2.1）
 ├── data\                         ← SQLite/佇列檔/快取等運行資料
 ├── Updater\
@@ -51,11 +51,14 @@ C:\MySvc\                         ← 根目錄＝機器狀態（跨版本存活
 {
   "version": "1.0.1",
   "previousVersion": "1.0.0",
+  "nextVersion": "1.0.2",
+  "effectiveAt": "2026-12-20T00:00:00+08:00",
   "updatedAt": "2026-12-12T15:30:00+08:00"
 }
 ```
 
-`previousVersion` 是自動回滾的依據，由翻指標的當下自動記錄。
+- `previousVersion` 是自動回滾的依據，由翻指標的當下自動記錄。
+- `nextVersion` 與 `effectiveAt` 為選填（未排程時不輸出）：可提早將新版放進 `versions\<版本>\` 並預約生效日期／時間；當 `AutoReload=true`（預設）時，`Launcher` 透過 `FileSystemWatcher` 事件監看（平常 0 輪詢）與精準排程喚醒，時間一到（且目標主程式存在）即自動原子翻轉指標並熱切換，期間重開機仍維持原版；直接修改 `version` 也會即時熱切換。若設為 `AutoReload=false`，運行期間不主動換版，僅於下次服務重啟（例如 Windows 重啟排程）時套用新版或到期排程。
 
 ### 2.1 主體／配置／資料的放置規則
 
@@ -92,21 +95,44 @@ builder.Configuration
 這樣升級後你的機器配置還在、新版新增的設定鍵也有出廠預設值可用；
 `reloadOnChange: true` 讓改根目錄配置即時生效，不用重啟服務。
 
+### 2.2 Launcher 本身設定（`appsettings.json` 的 `"Launcher"` 區段）
+
+`Launcher.exe` 固定以自身所在目錄（`AppContext.BaseDirectory`）讀取旁邊的 `appsettings.json`，由 `"Launcher"` 區段決定服務身分與要拉起的主程式（預設見 `src/Launcher/appsettings.json`）：
+
+```json
+{
+  "Launcher": {
+    "ServiceName": "DemoSvc",
+    "EntryExe": "MyService.exe",
+    "AutoReload": true
+  }
+}
+```
+
+- `ServiceName`：Windows 服務名稱，同時決定外部控制管道 `<ServiceName>.ctl`；父子控制管道會自動帶入安裝路徑雜湊（`<ServiceName>.<hash>.child`），避免誤設同名時互相誤發 `STOP`。
+- `EntryExe`：`versions\<版本>\` 底下要啟動的主程式檔名（只允許純檔名；漏寫 `.exe` 會自動補全並記錄警告）。
+- `AutoReload`（預設 `true`）：`true` 時透過 `FileSystemWatcher` 監看 `current.json`（平常 0 輪詢）並於預約時間精準喚醒熱切換；設為 `false` 時運行期間完全不主動換版，只等下次服務重啟（例如既有的 Windows 重啟排程）或收到 `RESTART` 指令才切換。
+- 留空或省略 `ServiceName` 時，自動取**安裝目錄最後一層資料夾名稱**（過濾非法字元後若為空再退回 `DemoSvc`）。
+- 內建啟動防呆（非法字元、同目錄重複啟動 Mutex、跨目錄 `ServiceName` 撞管道、以及 `DevCli install` 核對 `--service` 與 `appsettings.json` 一致性）；任何啟動失敗都會**同時寫入 Console、`<根目錄>\logs\launcher-error.log` 與 Windows 事件檢視器**，不會靜默失敗。
+- 由於只佔用 `"Launcher"` 區段，可與業務服務的機器配置（如 `ConnectionStrings`、`Logging`）安全共用同一個根目錄 `appsettings.json`。
+- 同一台主機要裝多個不同服務時，各自設定不同的 `ServiceName` 即可避免具名管道衝突。
+
 ## 3. 元件職責
 
 | 元件 | 專案 | 職責 | 更新頻率 |
 |---|---|---|---|
-| **Launcher** | `src/Launcher` | 對 SCM 註冊並站崗；讀指標拉起子程序；轉發控制指令；崩潰退避重試；連錯自動回滾 | 幾乎永不（見 §9） |
+| **Launcher** | `src/Launcher` | 對 SCM 註冊並站崗；讀指標拉起子程序；監看 `current.json`（含預約日期生效）；轉發控制指令；崩潰退避重試；連錯自動回滾 | 幾乎永不（見 §9） |
 | **MyService** | `src/MyService` | 真正業務（範例為心跳 worker）；收 STOP 管道優雅退出；支援 `--selfcheck` | 每次發版 |
 | **Updater** | `src/Updater` | 讀檔→驗證→staging→更名就位→selfcheck→翻指標→通知重生→掃除舊版 | 偶爾（自包含，獨立於版本） |
 
-### Launcher 內 three 個關鍵類別
+### Launcher 內的關鍵類別
 
-- `VersionStore`：`current.json` 的讀取與**原子翻轉**（見 §5）。
+- `LauncherOptions`：對應根目錄 `appsettings.json` 的 `"Launcher"` 區段（`ServiceName`、`EntryExe`，推導管道名稱與安裝路徑雜湊，含啟動防呆與三路錯誤提示）。
+- `VersionStore`：`current.json` 的讀取、**原子翻轉**與預約日期生效升級（`nextVersion` + `effectiveAt`，見 §2、§5），並依 `EntryExe` 組出目標執行檔路徑。
 - `ControlPipes`：兩條具名管道——
-  - `DemoSvc.child`（Launcher→子程序，Out）：只有 `STOP` 一詞。斷線自動重建 server。
-  - `DemoSvc.ctl`（Updater→Launcher，In）：行協定 `RESTART <version>`。
-- `ProcessRelauncher`：主迴圈。重生策略、回滾策略、優雅停止全在這裡（見 §6）。
+  - `<ServiceName>.<hash>.child`（Launcher→子程序，Out）：只有 `STOP` 一詞。斷線自動重建 server。
+  - `<ServiceName>.ctl`（預設 `DemoSvc.ctl`，Updater→Launcher，In）：行協定 `RESTART <version>`。
+- `ProcessRelauncher`：主迴圈。含 `FileSystemWatcher` 事件監看 `current.json`（平常 0 輪詢；受 `AutoReload` 控制，預約到期或手動改版即時熱切換）、重生策略、回滾策略、優雅停止（見 §6）。
 
 ## 4. 一次更新的完整時間軸
 
@@ -194,6 +220,7 @@ static async Task ListenStopPipeAsync(IHostApplicationLifetime lifetime)
 6. 一次性安裝 `DevCli install`；**之後 SCM 永遠不用再動**。
 7. 若你的服務目前用 `Hosting.WindowsServices` 直接註冊自己：改由 Launcher 註冊，
    原服務降為子程序（拿掉 `AddWindowsService`）。
+8. 在 `<安裝根目錄>\appsettings.json` 的 `"Launcher"` 區段填入你的 `ServiceName` 與 `EntryExe`（見 §2.2），即可沿用同一支 `Launcher.exe`、不需改碼重編。
 
 ## 8. 安全模型
 
@@ -258,6 +285,11 @@ DevCli.exe install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\My
 # 手動更新一台機器
 C:\MySvc\Updater\Updater.exe MyService-1.0.1.zip --root C:\MySvc --sha256 <hex>
 # 只看效果不重啟：--no-restart（指標先翻，下次服務啟動生效）
+
+# 預約版本生效時間（提早放進 versions\1.0.2\，指定時間由 Launcher 自動熱切換）
+DevCli.exe schedule --dir C:\MySvc --version 1.0.2 --at "2026-12-20 00:00"
+# 取消預約
+DevCli.exe schedule --dir C:\MySvc --cancel
 
 # 回滾（預設回 previousVersion，或 --target 指定）
 DevCli.exe rollback --dir C:\MySvc --service DemoSvc
@@ -335,19 +367,35 @@ DevCli.exe uninstall --service DemoSvc
 2. 正式機分批：先 1 台非關鍵 → 全量；排程模式天然分批（各機輪詢時點不同）
 3. 每批之間看 Launcher 日誌與業務指標；有異狀就該批停推＋回滾
 
-### 10.5 VS 圖形介面初次部署（第一台機器）
+### 10.5 初次部署（第一台機器）：建置機產出 → 部署到主機
 
 > 新手圖文版指南（含每個步驟的圖示與常見錯誤排除）：[`docs/vs-deploy-guide.html`](docs/vs-deploy-guide.html)
 
-VS 的「發布」本質是「編譯＋複製到資料夾」；這套系統的部署＝**佈局安裝目錄＋註冊服務**，VS 只負責複製那一段。三個專案已內建發布 profile（`Properties\PublishProfiles\FolderProfile.pubxml`），目標資料夾已設定好，按右鍵→發布→直接按發布即可：
+初次部署的關鍵是分清兩台機器：**建置機**（有原始碼、SDK、VS，負責**產出程式套件**）與**目標主機**（只裝 .NET Runtime，負責**收套件、跑服務**）。建置機連不到主機的檔案系統，「把程式直接發布進主機的 `C:\MySvc`」在正式環境不成立——artifacts 是靠**部署**（共用資料夾／複製）送上主機。依環境分兩種情境：
 
-```powershell
-# 0. 前置：目標機器裝好 .NET 10 Runtime（或改 self-contained 發布）；DevCli.exe 已備好（建置機發布，見 §10）
-# 1. 預建安裝佈局（目錄＋current.json＋初版 package.json）
-DevCli.exe init --dir C:\MySvc --version 1.0.0
-```
+#### 情境 A：正式多機（建置機 ≠ 主機）——真實生產環境
 
-2. VS 開啟 `svc-updater-demo.slnx`，工具列切到 **Release**，對三個專案按右鍵 → **發布...** → 選**資料夾**，直接按發布（profile 已內建目標）：
+1. **建置機產出 artifacts**：
+   - MyService：`DevCli publish --version 1.0.0 --share \\fileserver\update` → 打包成 zip 並推送「MyService-latest.zip」到共用資料夾（之後每次改版都走這條管線，見 §10.1）。
+   - Launcher／Updater：`dotnet publish src\Launcher`、`dotnet publish src\Updater`（或 VS 發布）→ 建置機本機輸出。這兩個是基礎設施元件、幾乎不更新，初次部署時一併送上主機。
+2. **主機建立佈局**（系統管理員 PowerShell）：
+   ```powershell
+   DevCli.exe init --dir C:\MySvc --version 1.0.0
+   ```
+   預建目錄骨架＋`current.json`＋初版 `versions\1.0.0\package.json`。
+3. **部署程式檔到主機**（共用資料夾／複製，由部署者或部署腳本執行；建置機不會、也不能直接寫入主機）：
+   - `Launcher.exe` → 主機 `C:\MySvc\Launcher.exe`
+   - Updater 發布輸出 → 主機 `C:\MySvc\Updater\`
+   - 初版 MyService：把 `MyService-1.0.0.zip` 解壓（或複製建置輸出）→ 主機 `C:\MySvc\versions\1.0.0\`
+     ※ 初版程式檔是「部署時放入」的：Updater 的冪等護欄會略過「current.json 已指向的版本」，所以初版不是由 Updater 解壓、而是部署時放入。
+4. **主機註冊服務＋更新器排程**（系統管理員 PowerShell）：
+   ```powershell
+   DevCli.exe install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
+   ```
+
+#### 情境 B：單機開發／測試（建置機＝目標機）——便利做法，非正式部署方式
+
+當開發機就是目標機時，可用 VS 的「發布」把編譯好的程式直接放進安裝目錄。三個專案已內建發布 profile（`Properties\PublishProfiles\FolderProfile.pubxml`），目標資料夾已設定好，按右鍵→發布→直接按發布即可：
 
 | 專案 | 發布目標（profile 已設定） | 備註 |
 |---|---|---|
@@ -355,16 +403,14 @@ DevCli.exe init --dir C:\MySvc --version 1.0.0
 | Updater | `C:\MySvc\Updater\` | 不進 versions\——避免被 PruneOldVersions 掃除 |
 | MyService | `C:\MySvc\versions\1.0.0\` | DeleteExistingFiles=False，保住 init 預建的 package.json |
 
-3. 註冊服務＋建更新器排程（系統管理員 PowerShell）：
+順序：`DevCli.exe init --dir C:\MySvc --version 1.0.0` → VS 切到 Release、三專案按右鍵→發布 → `DevCli.exe install ...`（同情境 A 第 4 步）。
 
-```powershell
-DevCli.exe install --dir C:\MySvc --service DemoSvc --zip \\fileserver\update\MyService-latest.zip
-```
+#### 共同注意事項
 
-注意：
-- MyService 的 profile 目標寫死 `1.0.0`，只用於**初次播種**；之後改版一律走 §10.1（DevCli publish → zip → Updater 自動熱換），不要用 VS 直接覆蓋版本目錄——那繞過了 SHA256/冪等/selfcheck/回滾整條管線。
-- VS 只在「初次部署」與「改程式碼」時用；服務註冊（sc create/schtasks）VS 做不了，交給 DevCli install。
-- 套用到既有服務同理：Launcher/Updater 直接用本 repo 的，把 MyService 槽位換成你們的服務 exe（先加 §7 的 STOP 管道與 `--selfcheck`）。
+- VS 的「發布」本質是「編譯＋複製到資料夾」，只解決「把程式檔就位」這一段；服務註冊（sc create/schtasks）VS 做不了，交給 `DevCli install`。
+- MyService 的 profile 目標寫死 `1.0.0`，只用於**初次播種**（單機情境）；之後改版一律走 §10.1（DevCli publish → zip → Updater 自動熱換），不要用 VS 直接覆蓋版本目錄——那繞過了 SHA256／冪等／selfcheck／回滾整條管線。
+- 正式環境（建置機 ≠ 主機）**不要**用 VS 發布到 `C:\MySvc`——那目錄在主機上、建置機連不到；artifacts 走共用資料夾／複製部署（情境 A）。
+- 套用到既有服務同理：Launcher／Updater 直接用本 repo 的，把 MyService 槽位換成你們的服務 exe（先加 §7 的 STOP 管道與 `--selfcheck`）。
 
 ## 11. 與 Chrome 機制的對照
 

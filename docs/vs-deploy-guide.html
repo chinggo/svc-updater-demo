@@ -97,6 +97,7 @@
 <p>全部東西都住在一個安裝目錄（本指南用 <span class="path">C:\MySvc</span> 當例子）：</p>
 <pre><code>C:\MySvc\                          ← 安裝根目錄（「店」）
 ├─ Launcher.exe                    ← 店長（Windows 服務指向他）
+├─ appsettings.json                ← 店長設定（"Launcher" 區段）＋機器配置（跨版本存活）
 ├─ current.json                    ← 便利貼（現在跑哪個版本）
 ├─ Updater\
 │   └─ Updater.exe                 ← 快遞員（不進 versions，避免被大掃除清掉）
@@ -207,7 +208,7 @@
 <h3>2c. 三個專案依序發布（順序無所謂，三個都要發）</h3>
 <table>
   <tr><th>專案（右鍵的對象）</th><th>發布到哪（已內建）</th><th>發布完確認存在</th></tr>
-  <tr><td class="path">Launcher</td><td class="path">C:\MySvc\</td><td class="path">C:\MySvc\Launcher.exe</td></tr>
+  <tr><td class="path">Launcher</td><td class="path">C:\MySvc\</td><td class="path">C:\MySvc\Launcher.exe<br><span class="small muted">以及 C:\MySvc\appsettings.json（可設定 ServiceName / EntryExe）</span></td></tr>
   <tr><td class="path">Updater</td><td class="path">C:\MySvc\Updater\</td><td class="path">C:\MySvc\Updater\Updater.exe</td></tr>
   <tr><td class="path">MyService</td><td class="path">C:\MySvc\versions\1.0.0\</td><td class="path">C:\MySvc\versions\1.0.0\MyService.exe<br><span class="small muted">且 package.json 還在（設定已保證不刪）</span></td></tr>
 </table>
@@ -217,6 +218,9 @@
 <li>MyService 的發布目標寫死 <span class="path">1.0.0</span>，只用於<strong>第一次播種</strong>。之後改版一律走 <span class="path">DevCli publish</span>（步驟見 README §10.1）——用 VS 直接覆蓋版本目錄會繞過 SHA256 校驗、冪等保護、selfcheck、回滾整條安全管線。</li>
 <li>對話方塊裡的「目的位置」「設定檔」都<strong>不要改</strong>；改了就偏離了本指南驗證過的路徑。</li>
 </ol></div>
+
+<div class="card small"><strong>要套用到自己的服務、改服務名稱，或關閉自動熱切換？</strong><br>
+打開 <span class="path">C:\MySvc\appsettings.json</span>，修改 <span class="path">"Launcher"</span> 區段的 <span class="path">ServiceName</span>（服務名，也會同步決定管道名稱避免同機多服務衝突）、<span class="path">EntryExe</span>（要啟動的主程式檔名）與 <span class="path">AutoReload</span>（預設 <span class="path">true</span>；若想等原本的 Windows 重啟排程才換版，改為 <span class="path">false</span>），不需要改寫 Launcher 程式碼。</div>
 
 <h2><span class="stepnum">3</span>步驟 3／4：註冊 Windows 服務＋更新器排程（DevCli install）</h2>
 <p>回到<strong>系統管理員 PowerShell</strong>（步驟 2.3 開的那個），輸入：</p>
@@ -261,6 +265,14 @@ Success: ...                        ← 更新器排程建立（排程任務；�
 </div>
 <p class="small muted">VS 之後只在你「改程式碼、重新編譯驗證」時用到；所有部署動作都是 DevCli 一行指令。完整發版 Runbook 在 README §10.1，回滾在 §10.2。</p>
 
+<div class="card"><strong>也可以提早放新版、指定日期時間自動生效（不需 Updater）：</strong>
+<p style="margin:6px 0">若現場需要人工把新版資料夾先複製進 <span class="path">C:\MySvc\versions\1.0.2\</span>，等到指定日期（例如週末凌晨）才自動切換：</p>
+<pre><code><span class="cmd">.\devcli\DevCli.exe schedule --dir C:\MySvc --version 1.0.2 --at "2026-12-20 00:00"</span>
+<span class="muted"># 臨時想取消預約：</span>
+<span class="cmd">.\devcli\DevCli.exe schedule --dir C:\MySvc --cancel</span></code></pre>
+<p class="small muted" style="margin:6px 0 0">當 <span class="path">AutoReload=true</span>（預設）時，Launcher 透過 <span class="path">FileSystemWatcher</span> 事件監看 <span class="path">current.json</span>（平常 0 輪詢）：時間未到前（就算主機重開機）都維持舊版；時間一到且確認新版 exe 存在，會自動翻轉指標並熱切換；直接改 <span class="path">version</span> 也會即時熱切換。若只想等既有的 Windows 重啟排程才換版，可在 <span class="path">appsettings.json</span> 將 <span class="path">AutoReload</span> 設為 <span class="path">false</span>。</p>
+</div>
+
 <h2>6. 常見錯誤（FAQ）</h2>
 <details><summary>Q1：任何一步出現「存取被拒 / Access is denied」</summary><p>你不在系統管理員 PowerShell 裡。照 2.3 重開一個管理員視窗再跑同一步。練習時也可以把 <span class="path">--dir</span> 換成 <span class="path">D:\MySvc</span>（但步驟 3 註冊服務永遠需要管理員）。</p></details>
 <details><summary>Q2：init 說「已初始化」，可是我沒建過</summary><p>那個目錄裡已經有 <span class="path">current.json</span>（可能之前測試過）。想重來：刪掉整個目錄再跑；想保留：換 <span class="path">--dir</span>。這是護欄，不是 bug。</p></details>
@@ -268,14 +280,14 @@ Success: ...                        ← 更新器排程建立（排程任務；�
 <details><summary>Q4：右鍵選單裡沒有「發布」</summary><p>你右鍵的對象不對：要右鍵<strong>專案名稱</strong>（src 底下的 Launcher／MyService／Updater），不是方案節點。若整個方案沒載入，重新開啟 slnx。</p></details>
 <details><summary>Q5：發布下拉出現「FolderProfile1」之類的複本？</summary><p>那是 VS 自動產生的預設 profile（目標指向 <span class="path">bin\</span>，<strong>不是</strong>安裝目錄）。<strong>選 FolderProfile</strong>（不帶數字的那個）。本 repo 的 profile 已對齊 VS 完整 schema，正常情況不會再產生複本；真的又出現就刪掉它。</p></details>
 <details><summary>Q6：執行時噴一片 red text：Could not load / no compatible runtime</summary><p>目標機器缺 .NET 10 Runtime。照 2.1 安裝，或改用 self-contained 發布（把 Runtime 一起包進去，檔案變大但免安裝）。</p></details>
-<details><summary>Q7：我明明發了新版，為什麼跑的是舊版</summary><p>先 <span class="path">type C:\MySvc\current.json</span> 看便利貼指向誰。指標沒翻＝更新流程沒走完（Updater 沒跑或失敗）；指標對了但程序沒換＝重啟服務（<span class="path">sc stop DemoSvc</span> 再 <span class="path">sc start DemoSvc</span>，Launcher 會照新指標拉人）。</p></details>
+<details><summary>Q7：我明明發了新版，為什麼跑的是舊版</summary><p>先 <span class="path">type C:\MySvc\current.json</span> 看便利貼指向誰。若有設 <span class="path">nextVersion</span>／<span class="path">effectiveAt</span>，確認是否還沒到預約時間；指標沒翻＝更新流程沒走完（Updater 沒跑或失敗）；指標已改但幾秒後還沒換＝檢查 <span class="path">versions\&lt;版本&gt;\&lt;EntryExe&gt;</span> 是否存在，或看 <span class="path">logs\launcher-error.log</span> 與事件檢視器。</p></details>
 <details><summary>Q8：更新檔可以放在網站讓人下載嗎（--url）？</summary><p>不——本設計更新來源<strong>一律檔案形式</strong>：本機路徑或內網共用資料夾（UNC）。Updater 直接讀檔，沒有 URL 下載（給 http 網址會被明確拒絕）。要跨機散布：把 <span class="path">MyService-latest.zip</span> 放共用資料夾，各機排程任務讀同一檔；<span class="path">DevCli publish --share</span> 負責把新版覆蓋推送過去。</p></details>
 
 <h2>7. 小辭典（看到這些詞不用怕）</h2>
 <dl class="kv">
   <dt>SCM／服務控制器</dt><dd>Windows 裡管服務的總機制（services.msc 就是它的臉）。它只負責「把 Launcher.exe 拉起來」，不知道版本這件事。</dd>
   <dt>發布（Publish）／發布 profile</dt><dd>VS 的「編譯＋複製到指定資料夾」動作；profile 是把目標資料夾等設定存好的小檔案，本範例已內建，所以下次直接按右鍵→發布即可。</dd>
-  <dt>指標（current.json）</dt><dd>「現在跑哪個版本」的唯一事實來源。所有人圍繞它行動：Updater 改它、Launcher 信它、rollback 回切它。</dd>
+  <dt>指標（current.json）</dt><dd>「現在跑哪個版本」的唯一事實來源。可選填 <span class="path">nextVersion</span>＋<span class="path">effectiveAt</span> 預約生效日期（可用 <span class="path">DevCli schedule</span> 設定）。Launcher 預設透過 <span class="path">FileSystemWatcher</span> 即時監看並熱切換（設 <span class="path">AutoReload=false</span> 則改為下次重啟生效）。</dd>
   <dt>原子翻轉</dt><dd>改指標時先寫暫存檔一次置換（File.Replace），保證任何人任何時刻讀到的都是完整內容，不會讀到「改一半」的檔案。</dd>
   <dt>冪等（idempotent）</dt><dd>同一件事重複做不會出事：Updater 發現「目標版＝正在跑的版」就直接略過，所以排程可以無腦每 15 分鐘輪詢。</dd>
   <dt>SHA256</dt><dd>檔案的指紋。更新前先對指紋，確定 zip 過程沒被篡改、沒損壞。</dd>
